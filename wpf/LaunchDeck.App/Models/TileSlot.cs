@@ -46,6 +46,13 @@ public sealed class TileSlot : INotifyPropertyChanged
         OnPropertyChanged(nameof(PreviewRows));
         OnPropertyChanged(nameof(PreviewGrid));
         OnPropertyChanged(nameof(MemberCount));
+        // v3.0.0（需求② S-D）：失效目标三件套。漏转发会让图块上的绑定静默失败 ——
+        // MissingBadgeVisibility 失败回退默认 Visible → 每个图标都长红点！；
+        // TileOpacity 失败回退 1.0 → 失效项不再灰化。转发属性名必须与 AppEntry 对齐。
+        OnPropertyChanged(nameof(IsMissing));
+        OnPropertyChanged(nameof(TileOpacity));
+        OnPropertyChanged(nameof(MissingBadgeVisibility));
+        OnPropertyChanged(nameof(MissingBadgeTip));
     }
 
     public string Name => _current?.Name ?? "";
@@ -69,6 +76,13 @@ public sealed class TileSlot : INotifyPropertyChanged
     public PreviewGridSpec PreviewGrid => _current?.PreviewGrid ?? PreviewGridSpec.Default;
 
     public int MemberCount => _current?.MemberCount ?? 0;
+
+    // v3.0.0（需求② S-D）：失效目标状态转发。图块模板绑的是格位不是条目，
+    // 这四个属性缺一个，对应绑定就会静默失败（红点全量显示 / 灰化失效 / 无悬停提示）。
+    public bool IsMissing => _current?.IsMissing ?? false;
+    public double TileOpacity => _current?.TileOpacity ?? 1.0;
+    public Visibility MissingBadgeVisibility => _current?.MissingBadgeVisibility ?? Visibility.Collapsed;
+    public string MissingBadgeTip => _current?.MissingBadgeTip ?? "";
 
     public event PropertyChangedEventHandler? PropertyChanged;
 

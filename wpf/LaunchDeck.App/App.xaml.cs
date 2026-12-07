@@ -136,6 +136,12 @@ public partial class App : Application
     /// <summary>v2.9.0（I-07）：多语言自检（--langtest）—— key 对齐/占位符/英文无中文</summary>
     public static bool LangTest { get; private set; }
 
+    /// <summary>v3.0.0：多屏目标屏判定自检（纯函数，不建窗口）</summary>
+    public static bool ScreenTest { get; private set; }
+
+    /// <summary>v3.0.0：自定义启动项 + 原生对话框 COM 链路自检（不建窗口）</summary>
+    public static bool CustomTest { get; private set; }
+
     /// <summary>诊断：--updateurl=&lt;url&gt; 把「检查更新」指向本地桩，用来验收「有新版本」的界面态。
     /// 仅 Debug 编译会赋值，发布版恒为 null。</summary>
     public static string? UpdateApiOverride { get; private set; }
@@ -189,6 +195,7 @@ public partial class App : Application
         "--memtest",
         "--animetest",
         "--langtest",
+        "--screentest", "--customtest",
         "--menutest", "--fpstest", "--pagetest", "--zonetest", "--fliptest", "--searchperf",
         "--droptest", "--mergetest", "--dragtest", "--wheeltest", "--wiggle", "--probe",
         "--combotest",
@@ -307,6 +314,14 @@ public partial class App : Application
         if (LangTest)
         {
             RunLangTest();
+            Shutdown();
+            return;
+        }
+
+        // v3.0.0：多屏目标屏判定 / 自定义启动项自检（都不建窗口，不碰用户数据）
+        if (ScreenTest || CustomTest)
+        {
+            RunV300Tests(ScreenTest, CustomTest);
             Shutdown();
             return;
         }
@@ -508,6 +523,8 @@ public partial class App : Application
         if (Value("--memtest=") is { Length: > 0 } mt && int.TryParse(mt, out var mtSec)) MemTestSettle = mtSec;
         AnimeTest = Has("--animetest");
         LangTest = Has("--langtest");
+        ScreenTest = Has("--screentest");
+        CustomTest = Has("--customtest");
         UpdateApiOverride = Value("--updateurl=");
         UxTest = Has("--uxtest");
         EdgeTest = Has("--edgetest");
@@ -733,6 +750,14 @@ public partial class App : Application
                 {
                     var ok = win.SwitchLanguage(Loc.Parse("zh"));
                     Log($"[诊断] settingsact=langzh → {(ok ? "PASS 已切回中文" : "FAIL 未找到语言下拉")}");
+                }
+                else if (SettingsAct == "clickblank")
+                {
+                    var before = Config.ClickBlankToHide;
+                    var ok = win.ToggleClickBlank();
+                    Log($"[诊断] settingsact=clickblank → {(ok ? "PASS" : "FAIL 未找到开关")}"
+                        + $"（{before} → {Config.ClickBlankToHide}）");
+                    LogFile.Flush();
                 }
             }
             catch (Exception ex)

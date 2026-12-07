@@ -71,6 +71,26 @@ public class AppConfig
     /// <summary>system = 跟随系统（老用户默认，升级后不弹窗）/ zh = 简体中文 / en = English。
     /// 字段缺失时反序列化保留初始化值，因此老配置升级后自动落到 system。</summary>
     public string Language { get; set; } = "system";
+
+    // ---- v3.0.0（需求① M-A）：唤起目标屏 ----
+    /// <summary>"mouse" = 跟随鼠标所在屏（默认）；"1".."9" = 固定到第 N 屏。
+    /// 单屏机器上这个值不生效（目标屏恒为主屏），行为与 v2.9.1 完全一致。</summary>
+    public string WakeScreen { get; set; } = ScreenTarget.FollowMouse;
+
+    /// <summary>是否已经就多屏唤起方式做过选择（弹过一次就不再弹，FR-M02）</summary>
+    public bool WakeScreenAskDone { get; set; }
+
+    /// <summary>上次弹引导时的屏幕配置指纹：配置变化（插拔屏）后允许再提示一次（AC-M3）</summary>
+    public string WakeScreenAskSig { get; set; } = "";
+
+    // ---- v3.0.1（O-03）：空白处单击隐藏 ----
+    /// <summary>
+    /// 单击网格空白区域即隐藏启动台（默认**开**，用户 2026-12-07 拍板）。
+    /// 这是对 D-03 旧决策的推翻：当年因为"手滑即启动器消失太伤"改成只清搜索态，
+    /// 现在按真实使用诉求恢复，并把误触风险交给几处防误触约束（拖拽/文件夹/菜单/引导卡/首击退态）。
+    /// 关掉即回到 D-03 旧行为（只清搜索态）。
+    /// </summary>
+    public bool ClickBlankToHide { get; set; } = true;
 }
 
 /// <summary>config.json 读写；损坏自动备份并按默认值重建（EX-07）</summary>

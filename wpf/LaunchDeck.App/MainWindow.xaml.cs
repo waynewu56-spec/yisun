@@ -33,10 +33,9 @@ public partial class MainWindow : Window
     public int LayoutIconPx => (int)Math.Round(IconSize);
 
     /// <summary>v2.6.0：当前屏幕 DIP 尺寸（设置页算滑杆上限 / 实况条用）。
-    /// 与 ComputeLayout 同一套取值口径，避免两处算出不同的上限。</summary>
-    public (double W, double H) ScreenDip => (
-        ActualWidth > 200 ? ActualWidth : SystemParameters.PrimaryScreenWidth,
-        ActualHeight > 200 ? ActualHeight : SystemParameters.PrimaryScreenHeight);
+    /// v3.0.0：改为取**目标屏**的 DIP（见 MainWindow.Displays.cs ScreenDipCore），
+    /// 单屏与枚举失败时与旧实现完全等价。</summary>
+    public (double W, double H) ScreenDip => ScreenDipCore();
 
     /// <summary>v2.6.0：布局真的重排了（列/行/图标/页数有变化）→ 设置页实况条刷新。
     /// 只在 UI 线程触发，订阅方无需调度。</summary>
@@ -349,6 +348,9 @@ public partial class MainWindow : Window
         SizeChanged += (_, _) => { _layoutDebounce!.Stop(); _layoutDebounce.Start(); };
         PageHost.SizeChanged += (_, _) => { _layoutDebounce!.Stop(); _layoutDebounce.Start(); };
         Deactivated += (_, _) => Deactivated_AutoHide();
+        // v3.0.0（多屏）：跨屏后 WPF 会自己收到 DpiChanged（PerMonitorV2），
+        // 此时窗口矩形仍是按旧缩放算的 DIP，必须再吸附一次物理像素才不偏。
+        DpiChanged += (_, _) => QueueReassert();
 
         // 拖拽依赖鼠标捕获持续接收 MouseMove。捕获一旦被收走，后续事件全断（幽灵冻在屏幕上、松手也收不到）。
         // 图块捕获 → Root 捕获的转交同样会触发本事件（OriginalSource=图块），只有 Root 自己丢捕获才算异常。
@@ -900,15 +902,10 @@ public partial class MainWindow : Window
         }
         else if (msg is NativeMethods.WM_DPICHANGED or NativeMethods.WM_DISPLAYCHANGE)
         {
-            // BUG-015：DPI / 显示器变化 → 先收起再按新尺寸重算布局（避免半页或溢出屏幕）
-            var which = msg == NativeMethods.WM_DPICHANGED ? "WM_DPICHANGED" : "WM_DISPLAYCHANGE";
-            LogLaunch($"[布局] 收到 {which}，重算窗口尺寸与行列");
-            Dispatcher.BeginInvoke(new Action(() =>
-            {
-                if (IsVisible) HideAnimated();
-                FitToScreen();
-                ComputeLayout(force: true);
-            }));
+            // BUG-015：DPI / 显示器变化 → 重算窗口与行列。
+            // v3.0.0：交给 MainWindow.Displays.cs 统一处理 —— DPI 变化只重吸附（不收起，避免闪一下），
+            // 显示器拓扑变化才收起 + 重解目标屏 + 允许再弹一次多屏引导。
+            OnDisplayChanged(dpiChanged: msg == NativeMethods.WM_DPICHANGED);
         }
         return IntPtr.Zero;
     }
@@ -1270,6 +1267,27 @@ public partial class MainWindow : Window
         PlayWakeMotion();
         if (wasHidden) PlayStagger(ActivePage);
 
+        // v3.0.0（多屏）：窗口刚 Show 完，WPF 的 DpiScale 才真的切到目标屏 ——
+        // 这里排队做一次物理像素吸附（混合 DPI 下第一次跨屏必然差一截，见 MainWindow.Displays.cs）。
+        QueueReassert();
+        if (wasHidden)
+        {
+            MaybeShowScreenGuide();     // FR-M02：多屏一次性引导
+            ConsumeScreenLostToast();   // FR-M07：固定屏断连 → 回落提示（一次性）
+            // v3.0.0（需求② S-D）：失效的手动项问一次要不要删。
+            // 延后 700ms —— 唤起动画 + 错峰入场还没跑完，这时弹模态最刺眼。
+            var missTimer = new System.Windows.Threading.DispatcherTimer
+            {
+                Interval = TimeSpan.FromMilliseconds(700)
+            };
+            missTimer.Tick += (_, _) =>
+            {
+                missTimer.Stop();
+                PromptMissingCustomItemsOnce();
+            };
+            missTimer.Start();
+        }
+
         // FR-11 / BUG-070：每次唤起都做一次差量扫描（10s 去抖），卸载/新装的应用立刻同步。
         // 原来只在"距上次扫描超过重扫间隔（默认 10 分钟）"才扫，用户卸载后马上打开看不到变化。
         // MinValue 时说明还没完成过全量扫描，不能在空表上做差量（会把所有条目当新增）
@@ -1296,13 +1314,17 @@ public partial class MainWindow : Window
 
         var sw = Stopwatch.StartNew();
         var wall = string.Equals(source, "wallpaper", StringComparison.OrdinalIgnoreCase);
-        var bmp = wall ? BackdropWallpaper.Build() : BackdropSnapshot.Capture();
+        // v3.0.0（需求① FR-M06）：快照 / 壁纸底图都按**目标屏**取，
+        // 否则在副屏唤起时看到的是主屏那块壁纸（M-06 的验收点）。
+        var bmp = wall
+            ? BackdropWallpaper.Build(monitor: _activeMonitor)
+            : BackdropSnapshot.Capture(monitor: _activeMonitor);
 
         // 壁纸档拿不到图（纯色壁纸、幻灯片、解码失败）→ 退回抓屏，宁可有一层底也不要空。
         // 可见时不能抓屏（会抓到自己），那种情况先保持原图，等下次唤起再说。
         if (bmp is null && wall && !IsVisible)
         {
-            bmp = BackdropSnapshot.Capture();
+            bmp = BackdropSnapshot.Capture(monitor: _activeMonitor);
             if (bmp is not null) LogLaunch("[backdrop] 壁纸不可用 → 退回落桌面快照");
         }
 
@@ -1311,7 +1333,7 @@ public partial class MainWindow : Window
         // 用户锁屏回来第一次唤起就是这块底图。
         if (!wall && bmp is not null && BackdropSnapshot.LastMeanLuma < 6)
         {
-            var alt = BackdropWallpaper.Build();
+            var alt = BackdropWallpaper.Build(monitor: _activeMonitor);
             if (alt is not null)
             {
                 bmp = alt;
@@ -1355,23 +1377,8 @@ public partial class MainWindow : Window
         ApplyCardTint();
     }
 
-    /// <summary>全屏窗口尺寸：常规铺满主屏，--small 为居中小窗</summary>
-    private void FitToScreen()    {
-        if (App.SmallMode)
-        {
-            Width = 900;
-            Height = 640;
-            Left = (SystemParameters.PrimaryScreenWidth - Width) / 2;
-            Top = (SystemParameters.PrimaryScreenHeight - Height) / 2;
-        }
-        else
-        {
-            Left = 0;
-            Top = 0;
-            Width = SystemParameters.PrimaryScreenWidth;
-            Height = SystemParameters.PrimaryScreenHeight;
-        }
-    }
+    /// <summary>全屏窗口尺寸：v3.0.0 起由 MainWindow.Displays.cs 的 FitToScreen 按**目标屏**铺满。
+    /// 这里的旧实现已搬走，单屏路径逐行保留为 FitToPrimaryLegacy（FR-M10 回归保护）。</summary>
 
     // ---------------- BUG-003 前台焦点保存 / 归还 ----------------
 
@@ -1446,6 +1453,10 @@ public partial class MainWindow : Window
     private void HideAnimated()
     {
         if (!IsVisible || _hideAnimating) return;
+        // P-01/P-07：窗口要收起了，还开着的覆盖层先按"取消 / 已提示"收掉 ——
+        // 免得下次唤起残留半张卡片，或引导卡没落盘又弹一次（HideScreenGuide 会写 WakeScreenAskDone）。
+        if (DupCardLayer.Visibility == Visibility.Visible) CloseDupCard(DuplicateCardChoice.Cancel);
+        if (ScreenGuide.Visibility == Visibility.Visible) HideScreenGuide();
         _hideAnimating = true;
         PlayHideMotion(FinishHide);
     }
@@ -1631,6 +1642,40 @@ public partial class MainWindow : Window
 
     private void OnPreviewKeyDown(object sender, System.Windows.Input.KeyEventArgs e)
     {
+        // BUG-0040：主桌面偶发"Esc 不隐藏"，隔离桌面复现不出 —— 先在入口落一条带状态的日志，
+        // 用户复现时可直接从 launch.log 看这次 Esc 到底走丢在哪一层（没到本函数 = 焦点问题）。
+        if (e.Key == Key.Escape)
+        {
+            LogLaunch("[Esc] 进入 OnPreviewKeyDown "
+                + $"搜索={_searchMode} 文件夹={FolderOverlay.Visibility == Visibility.Visible} "
+                + $"整理={_wiggleMode} 重复卡={DupCardLayer.Visibility == Visibility.Visible} "
+                + $"引导卡={ScreenGuide.Visibility == Visibility.Visible} "
+                + $"空白菜单={BlankMenuLayer.Visibility == Visibility.Visible} "
+                + $"图块菜单={MenuLayer.Visibility == Visibility.Visible} "
+                + $"模态={_modalDialogOpen} 焦点内={IsKeyboardFocusWithin}");
+        }
+
+        // P-01：重复目标确认卡片优先吃掉 Esc（等同"取消"），不让 DispatcherFrame 卡住
+        if (e.Key == Key.Escape && DupCardLayer.Visibility == Visibility.Visible)
+        {
+            CloseDupCard(DuplicateCardChoice.Cancel);
+            e.Handled = true;
+            return;
+        }
+        // v3.0.1（O-02）：多屏引导 / 空白菜单都是覆盖层，Esc 先关它们。
+        // 引导卡没有「不再提示」了 —— × 与 Esc 都等价「跟随鼠标」（方案 §3.2.3 定稿）。
+        if (e.Key == Key.Escape && ScreenGuide.Visibility == Visibility.Visible)
+        {
+            ApplyScreenGuideChoice(ScreenTarget.FollowMouse);
+            e.Handled = true;
+            return;
+        }
+        if (e.Key == Key.Escape && BlankMenuLayer.Visibility == Visibility.Visible)
+        {
+            HideBlankMenu();
+            e.Handled = true;
+            return;
+        }
         // 重命名中：其它按键全交给 TextBox，只在这里截住 Esc（否则会连文件夹视图一起关掉）
         if (MenuLayer.Visibility == Visibility.Visible && e.Key == Key.Escape)
         {
@@ -1774,6 +1819,9 @@ public partial class MainWindow : Window
     private void Deactivated_AutoHide()
     {
         if (App.NoAutoHide) return;
+        // v3.0.0（需求②）：原生「添加图标」对话框 / 失效确认框会抢焦点，
+        // 此时收起网格在用户看来就是"点了添加，启动台自己没了"。
+        if (_modalDialogOpen) return;
         // BUG-071：设置窗打开时网格保持显示，改设置能实时看到效果（设置窗会抢走激活）
         if ((System.Windows.Application.Current as App)?.SettingsOpen == true) return;
         // 重命名中：中文输入法候选窗等会瞬时抢走激活，此时隐藏窗口在用户看来就是"闪退"。
@@ -1799,8 +1847,8 @@ public partial class MainWindow : Window
     private bool ComputeLayout(bool force = false)
     {
         // 全窗口 DIP 尺寸即求解输入（PageHost 覆盖全屏，上下留白由 band 公式给出）
-        var w = ActualWidth > 200 ? ActualWidth : SystemParameters.PrimaryScreenWidth;
-        var h = ActualHeight > 200 ? ActualHeight : SystemParameters.PrimaryScreenHeight;
+        // v3.0.0：ScreenDip 已改为"目标屏 DIP"，混合 DPI 下不再拿主屏参数算副屏
+        var (w, h) = ScreenDip;
 
         var L = LayoutSpec.Solve(w, h, searchVisible: true);
         var bandH = L.BandBottom - L.BandTop;
@@ -1889,9 +1937,9 @@ public partial class MainWindow : Window
         SearchBox.CornerRadius = new CornerRadius(LayoutSpec.SearchH / 2);
         SearchBox.Margin = new Thickness(0, L.SearchTop, 0, 0);
         HeaderStack.Height = L.SearchTop + LayoutSpec.SearchH;
-        // 上下留白严格相等：air 均分在 band 两端
+        // 上下留白严格相等：air 均分在 band 两端（v3.0.0：用目标屏 DIP 高度，窗口还没 Show 时 ActualHeight 是 0）
         PageHost.Margin = new Thickness(0, L.BandTop + L.Air, 0,
-            Math.Max(0, ActualHeight - L.BandBottom + L.Air));
+            Math.Max(0, h - L.BandBottom + L.Air));
 
         // R-5 像素密度：解码宽 = min(256, ceil(图标 × DPI))（200 固定值在 200% 缩放下会放大 1.2 倍发虚）
         try
@@ -3012,14 +3060,17 @@ public partial class MainWindow : Window
         if (FolderOverlay.Visibility == Visibility.Visible) return;
         // 刚刚点了遮罩把文件夹关掉：这次松手不算"点空白"
         if ((DateTime.UtcNow - _folderClosedAt).TotalMilliseconds < 300) return;
+        // P-03：菜单在 Down 里就 Collapsed 了，同一次点击的 Up 到这里会误判成"点空白"；
+        // P-01 的确认卡片同理。两者共用 300ms guard。
+        if ((DateTime.UtcNow - _menuClosedAt).TotalMilliseconds < 300) return;
 
         var wasDrag = _dragMoved;
         _dragStart = null;
         _dragMoved = false;
         if (wasDrag) return;
 
-        // 点击空白区域：wiggle 模式退出整理；D-03：普通模式不再隐藏整屏（手滑即"启动器消失"太伤），
-        // 只清掉搜索态；关闭启动器仍走 Esc / 点击窗口外（失活自动隐藏）/ 热键 / 托盘。
+        // 点击空白区域：wiggle 模式退出整理；搜索态先退出搜索；
+        // v3.0.1（O-03）：两者都不是时，按配置「单击空白处隐藏启动台」淡出（默认开）。
         // 注意：重排导致旧容器脱离可视树时，OriginalSource 指向已断开的元素——不能算"点空白"。
         if (e.OriginalSource is DependencyObject src
             && (src is not FrameworkElement srcFe || srcFe.IsLoaded)
@@ -3031,7 +3082,17 @@ public partial class MainWindow : Window
             }
             else if (_searchMode)
             {
-                ExitSearch();
+                ExitSearch();   // 第一次点击只退出搜索态，第二次才隐藏（AC-O3-3）
+            }
+            else if (App.Config.ClickBlankToHide
+                     && !_modalDialogOpen
+                     && ScreenGuide.Visibility != Visibility.Visible
+                     && DupCardLayer.Visibility != Visibility.Visible
+                     && BlankMenuLayer.Visibility != Visibility.Visible)
+            {
+                // 拖拽已在上面 wasDrag 分支返回；文件夹视图与刚关闭的文件夹也在前面返回（AC-O3-2）
+                LogLaunch("[交互] 单击空白处 → 隐藏启动台（O-03）");
+                HideAnimated();
             }
         }
     }
@@ -3618,7 +3679,13 @@ public partial class MainWindow : Window
                 EaseOutBack(DesignTokens.OvershootRelease));
         }
 
-        if (_wiggleMode) return; // 整理模式中点击图块不启动，仅 × 角标可隐藏
+        // P-06：整理态下单击文件夹仍要能打开（展开成员、保持整理态不退出），
+        // 只是不启动应用；文件夹的 × 角标已由 TileTemplate 的 DataTrigger 隐藏，不会"连锅端"。
+        if (_wiggleMode)
+        {
+            if (entry is { Kind: "folder" }) OpenFolder(entry, sender as FrameworkElement);
+            return;
+        }
         if (entry is null) return;
 
         if (entry.Kind == "folder")
@@ -5528,14 +5595,32 @@ public partial class MainWindow : Window
         {
             var members = entry.Members ?? new List<AppEntry>();
             var hiddenSet = LayoutStore.LoadHidden();
+            var customTouched = false;
             foreach (var m in members)
             {
-                if (m.Target.Length > 0) hiddenSet.Add(m.Target);
+                if (m.Target.Length == 0) continue;
+                // v3.0.0：手动项必须从 custom-apps.json 删，写隐藏表是无效的（重扫又回来 = "删不掉"）
+                if (string.Equals(m.Source, ScanSources.CustomLabel, StringComparison.Ordinal))
+                {
+                    _customApps = CustomApps.Remove(_customApps, m.Target);
+                    customTouched = true;
+                    continue;
+                }
+                hiddenSet.Add(m.Target);
             }
             LayoutStore.SaveHidden(hiddenSet);
+            if (customTouched) CustomApps.Save(AppPaths.Root, _customApps);
             _all.Remove(entry);
             SaveFoldersFromGrid();
-            LogLaunch($"[隐藏] 文件夹 '{entry.Name}'（{members.Count} 项一并隐藏）");
+            LogLaunch($"[隐藏] 文件夹 '{entry.Name}'（{members.Count} 项一并隐藏，手动项 {customTouched}）");
+        }
+        else if (string.Equals(entry.Source, ScanSources.CustomLabel, StringComparison.Ordinal))
+        {
+            // 手动项：不过隐藏表，直接改 custom-apps.json
+            _all.Remove(entry);
+            _customApps = CustomApps.Remove(_customApps, entry.Target);
+            CustomApps.Save(AppPaths.Root, _customApps);
+            LogLaunch($"[移除] 手动项 '{entry.Name}'（{MaskTarget(entry.Target)}）已从 custom-apps.json 删除");
         }
         else
         {
@@ -6021,11 +6106,6 @@ public partial class MainWindow : Window
         LogLaunch("[wiggle] 退出整理模式");
     }
 
-    private void WiggleMenu_Click(object sender, RoutedEventArgs e)
-    {
-        EnterWiggle(); // FR-20：右键菜单"整理"
-    }
-
     private void RescanBtn_Click(object sender, RoutedEventArgs e)
     {
         _ = ScanAsync(); // 空态"重新扫描"按钮
@@ -6036,7 +6116,8 @@ public partial class MainWindow : Window
         e.Handled = true;
         if (FindItemAncestor(sender as DependencyObject) is { } tile
             && EntryOf(tile.DataContext) is { } entry
-            && entry.Kind != "hole")
+            && entry.Kind != "hole"
+            && entry.Kind != "folder")   // P-06：文件夹不挂 ×，也不允许从这里连成员一起隐藏
         {
             HideEntry(entry);
         }
@@ -6044,17 +6125,8 @@ public partial class MainWindow : Window
 
     // ---------------- 右键菜单：打开 / 打开文件位置 / 移除 ----------------
 
-    /// <summary>右键作用于哪个条目（ContextMenu 在独立可视树里，DataContext 不继承，用 Opening 时记下）</summary>
+    /// <summary>右键作用于哪个条目（菜单在窗口内，DataContext 不继承，点开时记下）</summary>
     private AppEntry? _menuEntry;
-
-    /// <summary>弹出菜单置顶：主窗口 Topmost，ContextMenu 的独立 HWND 默认会被压在下面</summary>
-    private void PopupMenu_Opened(object? sender, RoutedEventArgs e)
-    {
-        if (sender is not ContextMenu menu) return;
-        if (PresentationSource.FromVisual(menu) is not HwndSource src) return;
-        NativeMethods.SetWindowPos(src.Handle, NativeMethods.HWND_TOPMOST, 0, 0, 0, 0,
-            NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE);
-    }
 
     private void Item_RightButtonUp(object sender, System.Windows.Input.MouseButtonEventArgs e)
     {
@@ -6069,17 +6141,24 @@ public partial class MainWindow : Window
     /// <summary>在窗口内显示图块菜单（不使用 WPF ContextMenu：它是独立 HWND，会被 Topmost 主窗口压在图块下面）</summary>
     private void ShowTileMenu(AppEntry entry, System.Windows.Point ptInRoot)
     {
+        HideBlankMenu();
+        HideScreenGuide();
         _menuEntry = entry;
         var isFolder = entry.Kind == "folder";
-        MenuOpenItem.Content = isFolder ? "打开文件夹" : "打开";
+        var isCustom = string.Equals(entry.Source, ScanSources.CustomLabel, StringComparison.Ordinal);
+        MenuOpenItem.Content = isFolder ? Loc.T("Main.Menu.OpenFolder") : Loc.T("Main.Menu.Open");
 
         var canLocate = !isFolder && entry.Kind != "uwp"
-            && entry.Target.Length > 0 && File.Exists(entry.Target);
+            && entry.Target.Length > 0 && (File.Exists(entry.Target) || Directory.Exists(entry.Target));
         MenuLocateItem.Visibility = isFolder ? Visibility.Collapsed : Visibility.Visible;
         MenuLocateItem.IsEnabled = canLocate;
         MenuLocateItem.ToolTip = canLocate ? entry.Target
-            : (entry.Kind == "uwp" ? "UWP 应用没有独立文件路径" : "目标文件不存在");
-        MenuRemoveItem.Content = isFolder ? $"移除文件夹（含 {entry.MemberCount} 个应用）" : "移除";
+            : (entry.Kind == "uwp" ? Loc.T("Main.Menu.LocateTipUwp") : Loc.T("Main.Menu.LocateTipMissing"));
+        // v3.0.0（需求② S-D）：「重新定位」只对手动添加的条目出现（扫描项失效会被差量扫描自然移除）
+        MenuRelinkItem.Visibility = isCustom ? Visibility.Visible : Visibility.Collapsed;
+        MenuRemoveItem.Content = isFolder
+            ? Loc.F("Main.Menu.RemoveFolder", entry.MemberCount)
+            : Loc.T("Main.Menu.Remove");
 
         MenuLayer.Visibility = Visibility.Visible;
         TileMenuPanel.UpdateLayout();
@@ -6095,6 +6174,8 @@ public partial class MainWindow : Window
     {
         if (MenuLayer.Visibility != Visibility.Visible) return;
         MenuLayer.Visibility = Visibility.Collapsed;
+        // P-03：图块菜单同样在 Down 里被关掉，同一次 Up 不能触发"点空白隐藏启动台"
+        _menuClosedAt = DateTime.UtcNow;
     }
 
     private void TileMenuOpen_Click(object sender, RoutedEventArgs e)
@@ -6172,24 +6253,40 @@ public partial class MainWindow : Window
             foreach (var (_, tile) in PageTiles(page))
             {
                 if (EntryOf(tile.DataContext) is not { } entry || entry.Kind == "hole") continue;
-                var v = VisualOf(tile);
-                if (!forceRestart && v.Wobble.HasAnimatedProperties) { index++; continue; }
-
-                if (forceRestart) v.Wobble.BeginAnimation(RotateTransform.AngleProperty, null);
-                // BUG-034：相邻图块起始相位相反（±2.4°），整片网格呈错落抖动而非同向摆动
-                var start = index % 2 == 0 ? -2.4 : 2.4;
-                // 设计稿动效：交错入场，每图标延迟 20ms（只在前 15 个之后不再累加）
-                var begin = TimeSpan.FromMilliseconds(20 * Math.Min(index, 15));
-                var anim = new DoubleAnimation(start, -start, TimeSpan.FromMilliseconds(DesignTokens.MotionBase))
-                {
-                    AutoReverse = true,
-                    RepeatBehavior = RepeatBehavior.Forever,
-                    BeginTime = begin
-                };
-                v.Wobble.BeginAnimation(RotateTransform.AngleProperty, anim);
-                index++;
+                WiggleOneTile(tile, ref index, forceRestart);
             }
         }
+
+        // BUG-0037：整理态展开文件夹后，成员图块在独立的 FolderMembers ItemsControl 里，
+        // 不在 _slices 中，以前从未挂抖动（只有 × 不抖）。这里补挂，沿用同一套相位/延迟算法。
+        if (FolderOverlay.Visibility == Visibility.Visible)
+        {
+            foreach (var tile in FolderMemberTiles())
+            {
+                WiggleOneTile(tile, ref index, forceRestart);
+            }
+        }
+    }
+
+    /// <summary>给单个图块挂抖动；index 决定交错相位与延迟，主页/文件夹成员共用。</summary>
+    private void WiggleOneTile(FrameworkElement tile, ref int index, bool forceRestart)
+    {
+        var v = VisualOf(tile);
+        if (!forceRestart && v.Wobble.HasAnimatedProperties) { index++; return; }
+
+        if (forceRestart) v.Wobble.BeginAnimation(RotateTransform.AngleProperty, null);
+        // BUG-034：相邻图块起始相位相反（±2.4°），整片网格呈错落抖动而非同向摆动
+        var start = index % 2 == 0 ? -2.4 : 2.4;
+        // 设计稿动效：交错入场，每图标延迟 20ms（只在前 15 个之后不再累加）
+        var begin = TimeSpan.FromMilliseconds(20 * Math.Min(index, 15));
+        var anim = new DoubleAnimation(start, -start, TimeSpan.FromMilliseconds(DesignTokens.MotionBase))
+        {
+            AutoReverse = true,
+            RepeatBehavior = RepeatBehavior.Forever,
+            BeginTime = begin
+        };
+        v.Wobble.BeginAnimation(RotateTransform.AngleProperty, anim);
+        index++;
     }
 
     private void ClearWiggle()
@@ -6198,11 +6295,21 @@ public partial class MainWindow : Window
         {
             foreach (var (_, tile) in PageTiles(page))
             {
-                if (!TileVisuals.TryGetValue(tile, out var v)) continue;
-                v.Wobble.BeginAnimation(RotateTransform.AngleProperty, null);
-                v.Wobble.Angle = 0;
+                ClearWiggleOne(tile);
             }
         }
+        // BUG-0037：退出整理态时同步清掉文件夹成员的抖动，避免残留相位
+        foreach (var tile in FolderMemberTiles())
+        {
+            ClearWiggleOne(tile);
+        }
+    }
+
+    private static void ClearWiggleOne(FrameworkElement tile)
+    {
+        if (!TileVisuals.TryGetValue(tile, out var v)) return;
+        v.Wobble.BeginAnimation(RotateTransform.AngleProperty, null);
+        v.Wobble.Angle = 0;
     }
 
     /// <summary>清掉活动页所有图块的 RenderTransform（wiggle 退出 / 结构变化后）</summary>
@@ -6372,6 +6479,10 @@ public partial class MainWindow : Window
                 AnimateScale(sourceTile, 0.94, DesignTokens.MotionFolder);
 
             AnimateFolderMembers();
+
+            // BUG-0037：整理态下展开的成员图块要跟主页一样抖动。成员容器此时已生成，
+            // WiggleSlicesIfNeeded 会给 FolderMemberTiles 补挂（_reduceMotion 时自身跳过，只显 ×）。
+            if (_wiggleMode) WiggleSlicesIfNeeded(forceRestart: true);
         }));
     }
 
@@ -6685,6 +6796,8 @@ public partial class MainWindow : Window
     private bool _renaming;
     private DateTime _renameShownAt = DateTime.MinValue;
     private DateTime _folderClosedAt = DateTime.MinValue; // 挡住关闭文件夹那一下的"点空白"
+    /// <summary>P-03：右键菜单 / P-01 确认卡片刚关闭的时间戳 —— 与 _folderClosedAt 同一套 300ms 防误触</summary>
+    private DateTime _menuClosedAt = DateTime.MinValue;
 
     private void FolderTitle_Click(object sender, System.Windows.Input.MouseButtonEventArgs e)
     {
@@ -6832,6 +6945,38 @@ public partial class MainWindow : Window
         }
         // BUG-039：日志只记名称 + 目标哈希，不落完整安装路径
         LogLaunch($"→ 点击 entry='{entry.Name}' kind={entry.Kind} target={MaskTarget(entry.Target)}");
+
+        // v3.0.0（需求② S-D）：失效的手动项仍然可点，但只给提示，不装作启动失败
+        if (entry.IsMissing)
+        {
+            ShowToast(Loc.F("Main.Toast.Missing", entry.Name), 2400);
+            LogLaunch("    目标已失效（灰化条目），不执行");
+            return;
+        }
+
+        // v3.0.0（需求② FR-S04）：文件夹图标用资源管理器打开该目录
+        if (entry.Kind == CustomApps.FolderKind)
+        {
+            try
+            {
+                if (!Directory.Exists(entry.Target))
+                {
+                    ShowToast(Loc.F("Main.Toast.Missing", entry.Name), 2400);
+                    return;
+                }
+                Process.Start(new ProcessStartInfo("explorer.exe", $"\"{entry.Target}\"") { UseShellExecute = true });
+                StatsStore.RecordLaunch(entry.Name);
+                HideAnimated();
+                LogLaunch("    已用资源管理器打开文件夹");
+            }
+            catch (Exception ex)
+            {
+                LogLaunch($"    !! 打开文件夹失败: {ex.GetType().Name} {ex.Message}");
+                ShowToast(Loc.F("Main.Toast.OpenFolderFail", ex.Message), 2400);
+            }
+            return;
+        }
+
         try
         {
             if (entry.Kind == "uwp")
@@ -6917,12 +7062,14 @@ public partial class MainWindow : Window
         return null;
     }
 
-    /// <summary>v2.6.0：记一份「目标 → 来源」映射（隐藏列表第二行要显示来源，而隐藏条目本身不再参与扫描）</summary>
+    /// <summary>v2.6.0：记一份「目标 → 来源」映射（隐藏列表第二行要显示来源，而隐藏条目本身不再参与扫描）。
+    /// v3.0.0：改为**增量合并**——扫描流程里会调两次（扫描结果 / 合并后的结果），
+    /// 整表覆盖会把前一次的条目冲掉。</summary>
     private static void SaveSourceMap(IReadOnlyCollection<AppEntry> entries)
     {
         try
         {
-            var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var map = LayoutStore.LoadSources();
             foreach (var e in entries)
             {
                 if (e.Target.Length == 0 || string.IsNullOrEmpty(e.Source)) continue;
@@ -6973,8 +7120,19 @@ public partial class MainWindow : Window
                 LogLaunch($"[隐藏] 过滤 {hiddenRemoved} 条隐藏条目");
             }
 
+            // v3.0.0（需求② S-B/S-C）：读出手动添加项并合并（手动项优先，且**必须**并进 entries，
+            // 否则差量扫描会把它们当成"已卸载"删掉）
+            _customApps = CustomApps.Load(AppPaths.Root, out var customReset);
+            if (customReset)
+            {
+                ShowToast(Loc.T("Main.Toast.CustomCorrupt"), 2600);
+                LogLaunch("!! [添加图标] custom-apps.json 损坏，已备份为 .corrupt 并按空表运行");
+            }
+            var merged = CustomApps.Merge(entries, _customApps);
+            SaveSourceMap(merged);
+
             // FR-21：按 folders.json 重建文件夹（成员从扁平列表摘出，文件夹占首个成员的位置）
-            _all = RebuildWithFolders(entries);
+            _all = RebuildWithFolders(merged);
             ApplySavedOrder(_all); // BUG-057：用户手动整理的顺序重启/重扫后照旧
             // v2.0.4（BUG-004）：格位要按保存的页结构还原（含空位），不能一律密集压紧，
             // 否则前几页没排满时，后面页的图标会被顶上来"补位"。
@@ -6990,12 +7148,13 @@ public partial class MainWindow : Window
                 StatusTail = $"扫描 {scanMs}ms";
                 RefreshStatus();
                 StatsStore.RecordScan(scanMs);
+                NoteMissingCustomItems();
                 return;
             }
 
             await Task.Run(() =>
             {
-                foreach (var entry in entries)
+                foreach (var entry in merged)
                 {
                     if (entry.Kind == "folder") continue; // 文件夹无自有图标，用首成员图标
                     // win32 回源提取；uwp 只读扫描阶段写入的 logo 缓存
@@ -7010,6 +7169,7 @@ public partial class MainWindow : Window
             StatusTail = $"扫描 {scanMs}ms · 图标就绪 {sw.ElapsedMilliseconds}ms · Tier{RenderCapability.Tier >> 16}";
             RefreshStatus();
             StatsStore.RecordScan(scanMs); // BUG-016：扫描耗时（P95）
+            NoteMissingCustomItems();       // v3.0.0：标记失效的手动项（灰化 + 角标）
         }
         catch (Exception ex)
         {
@@ -7959,6 +8119,12 @@ public partial class MainWindow : Window
             var hidden = LayoutStore.LoadHidden();
             fresh.RemoveAll(x => hidden.Contains(x.Target));
 
+            // v3.0.0（需求②）：手动项必须并进 fresh ——
+            // 下面的 stale = shown - freshByTarget，漏了它们就会被判成"已卸载"而 RemoveLeaf（用户看到"我加的东西自己没了"）
+            _customApps = CustomApps.Load(AppPaths.Root, out _);
+            fresh = CustomApps.Merge(fresh, _customApps);
+            SaveSourceMap(fresh);
+
         // 以 Target 去重（同一应用系统级/用户级两份快捷方式只收一条）
         var freshByTarget = new Dictionary<string, AppEntry>(StringComparer.OrdinalIgnoreCase);
         foreach (var e in fresh)
@@ -8009,6 +8175,7 @@ public partial class MainWindow : Window
         }
         StatusTail = $"差量 +{added.Count}/-{stale.Count} · {reason} {sw.ElapsedMilliseconds}ms";
         RefreshStatus();
+        RefreshCustomMissingState(); // v3.0.0：手动项失效状态随每次扫描刷新
         LogLaunch($"[差量] {reason}：新增 {added.Count}，移除 {stale.Count}，耗时 {sw.ElapsedMilliseconds}ms，共 {_all.Count} 条");
 
         // 新条目图标后台补齐（不阻塞）

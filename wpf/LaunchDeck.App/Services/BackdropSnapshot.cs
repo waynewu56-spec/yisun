@@ -32,27 +32,42 @@ internal static class BackdropSnapshot
     /// blurRadius = 0（默认）表示按屏宽自动取半径：用户对着 Flare 的原话是
     /// "基本背景是模糊的，但是能看清楚基本的轮廓"—— 半径是相对量，必须随分辨率缩放。
     /// </summary>
-    public static BitmapSource? Capture(int downscale = 4, int blurRadius = 0, int passes = 3, bool shape = true)
+    public static BitmapSource? Capture(int downscale = 4, int blurRadius = 0, int passes = 3, bool shape = true,
+        MonitorInfo? monitor = null)
     {
-        using var raw = CaptureRaw();
+        using var raw = CaptureRaw(monitor);
         if (raw is null) return null;
         return Finish(raw, downscale, blurRadius, passes, shape);
     }
 
     /// <summary>
-    /// 抓一张**原始**桌面（物理像素，多屏虚拟桌面全幅）。失败返回 null。
+    /// 抓一张**原始**桌面（物理像素）。失败返回 null。
     ///
     /// 用 GetSystemMetrics 而不是 SystemParameters：后者是 DIP，在 125%/150% 缩放下
     /// 会比真实像素小一圈，CopyFromScreen 按 DIP 抓出来的图再放大回去就是"糊上加糊"。
+    ///
+    /// v3.0.0（需求① FR-M06）：传 <paramref name="monitor"/> 时只抓**那一块屏**的矩形。
+    /// 不传则保持老行为（整个虚拟桌面），单屏下两者完全等价。
     /// </summary>
-    public static System.Drawing.Bitmap? CaptureRaw()
+    public static System.Drawing.Bitmap? CaptureRaw(MonitorInfo? monitor = null)
     {
         try
         {
-            int vx = Interop.NativeMethods.GetSystemMetrics(76);   // SM_XVIRTUALSCREEN
-            int vy = Interop.NativeMethods.GetSystemMetrics(77);   // SM_YVIRTUALSCREEN
-            int vw = Interop.NativeMethods.GetSystemMetrics(78);   // SM_CXVIRTUALSCREEN
-            int vh = Interop.NativeMethods.GetSystemMetrics(79);   // SM_CYVIRTUALSCREEN
+            int vx, vy, vw, vh;
+            if (monitor is { } m)
+            {
+                vx = m.X;
+                vy = m.Y;
+                vw = m.Width;
+                vh = m.Height;
+            }
+            else
+            {
+                vx = Interop.NativeMethods.GetSystemMetrics(76);   // SM_XVIRTUALSCREEN
+                vy = Interop.NativeMethods.GetSystemMetrics(77);   // SM_YVIRTUALSCREEN
+                vw = Interop.NativeMethods.GetSystemMetrics(78);   // SM_CXVIRTUALSCREEN
+                vh = Interop.NativeMethods.GetSystemMetrics(79);   // SM_CYVIRTUALSCREEN
+            }
             if (vw <= 0 || vh <= 0)                        // 远程桌面/异常会话兜底
             {
                 vx = (int)SystemParameters.VirtualScreenLeft;

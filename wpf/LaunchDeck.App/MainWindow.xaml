@@ -82,6 +82,59 @@
             </Setter>
         </Style>
 
+        <!-- v3.0.0（需求① M-A）：多屏一次性引导里的胶囊按钮 -->
+        <Style x:Key="GuideButtonStyle" TargetType="Button">
+            <Setter Property="Foreground" Value="#F2FFFFFF" />
+            <Setter Property="FontSize" Value="13" />
+            <Setter Property="Padding" Value="16,9" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd" CornerRadius="18" Background="#26FFFFFF"
+                                BorderBrush="#40FFFFFF" BorderThickness="1"
+                                Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#3DFFFFFF" />
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#4DFFFFFF" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- v3.0.1（O-02 方向 A）：卡片的推荐项 —— 实底白，与下面两个"幽灵"按钮拉开层级 -->
+        <Style x:Key="GuideButtonPrimaryStyle" TargetType="Button">
+            <Setter Property="Foreground" Value="#1B2029" />
+            <Setter Property="FontSize" Value="13" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="Padding" Value="16,10" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd" CornerRadius="12" Background="#F2FFFFFF" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#FFFFFFFF" />
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#D9FFFFFF" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
         <!-- FR-30：图块尺寸绑定窗口依赖属性，随屏幕/DPI 自适应缩放 -->
         <DataTemplate x:Key="TileTemplate">
             <Border x:Name="TileRoot" Tag="item"
@@ -97,7 +150,10 @@
                     MouseLeftButtonUp="Item_MouseUp"
                     MouseEnter="Item_MouseEnter" MouseLeave="Item_MouseLeave"
                     MouseRightButtonUp="Item_RightButtonUp">
-                <Grid x:Name="TileGrid">
+                <!-- v3.0.0（需求② S-D）：失效目标压暗。绑在这里而不是 TileRoot：
+                         入场错峰 / 按压 / 拖拽都会直接给 TileRoot.Opacity 赋值，
+                         一旦赋值就会顶掉绑定（本地值优先），灰化状态就再也回不来了。 -->
+                <Grid x:Name="TileGrid" Opacity="{Binding TileOpacity}">
                     <!-- 应用图块 -->
                     <StackPanel x:Name="AppPanel" Tag="app-panel" VerticalAlignment="Center">
                         <Grid Height="{Binding IconBoxH, RelativeSource={RelativeSource AncestorType=Window}}">
@@ -213,12 +269,26 @@
                         <TextBlock Text="&#x2715;" FontSize="12" FontWeight="Bold" Foreground="#FF1F2933"
                                    HorizontalAlignment="Center" VerticalAlignment="Center" />
                     </Border>
+
+                    <!-- v3.0.0（需求② S-D）：失效目标角标。灰化 + 红点 !，不参与命中（点了仍是"目标不存在"轻提示） -->
+                    <Border x:Name="MissingBadge" Width="18" Height="18" CornerRadius="9"
+                            Background="#FFE5484D" BorderBrush="#66FFFFFF" BorderThickness="1"
+                            HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,-5,-5,0"
+                            IsHitTestVisible="False"
+                            ToolTip="{Binding MissingBadgeTip}"
+                            Visibility="{Binding MissingBadgeVisibility}">
+                        <TextBlock Text="!" FontSize="12" FontWeight="Bold" Foreground="White"
+                                   HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Border>
                 </Grid>
             </Border>
             <DataTemplate.Triggers>
                 <DataTrigger Binding="{Binding Kind}" Value="folder">
                     <Setter TargetName="AppPanel" Property="Visibility" Value="Collapsed" />
                     <Setter TargetName="FolderPanel" Property="Visibility" Value="Visible" />
+                    <!-- P-06：整理态下文件夹图块不显示 ×（点了会连成员一起隐藏，误触代价高）。
+                         文件夹成员仍是普通 app 图块，照常显示 × 并可整理；文件夹本身的移除走右键菜单。 -->
+                    <Setter TargetName="WiggleBadge" Property="Visibility" Value="Collapsed" />
                 </DataTrigger>
                 <!-- 删除后的空位：占住原格位（不补齐后续图标），但什么都不画、不参与命中 -->
                 <DataTrigger Binding="{Binding Kind}" Value="hole">
@@ -300,12 +370,11 @@
           MouseLeftButtonDown="Root_MouseLeftButtonDown"
           MouseMove="Root_MouseMove"
           MouseLeftButtonUp="Root_MouseLeftButtonUp"
+          MouseRightButtonUp="Root_MouseRightButtonUp"
           PreviewMouseWheel="Root_PreviewMouseWheel">
-        <Grid.ContextMenu>
-            <ContextMenu Opened="PopupMenu_Opened">
-                <MenuItem Header="{DynamicResource Main.Menu.Wiggle}" Click="WiggleMenu_Click" />
-            </ContextMenu>
-        </Grid.ContextMenu>
+        <!-- v3.0.0（需求② §3.5）：原来这里是系统 ContextMenu（只有「整理」一项）。
+             现在改成**窗口内**的自制菜单 BlankMenuLayer（Canvas 版），
+             理由与图块右键菜单相同：ContextMenu 是独立 HWND，会被 Topmost 主窗压住看不见。 -->
 
         <!-- v2.0（Flare 对标 T2-B/C）：模糊底图。wallpaper 档读壁纸文件、snapshot 档抓桌面，
              都由 RefreshBackdropSnapshot() 在 Show 之前准备好；system 档保持 Collapsed。
@@ -449,6 +518,8 @@
                 <TextBlock x:Name="SearchHint" Grid.Column="1" Text="{DynamicResource Main.Search.Hint}"
                            FontSize="11" Foreground="#99FFFFFF" Margin="0,0,6,0"
                            VerticalAlignment="Center" IsHitTestVisible="False" Visibility="Collapsed" />
+                <!-- v3.0.1（O-04）：删掉原来的「…」按钮 —— 启动台铺满全屏，空白处右键才是标准心智；
+                     「…」在别的软件里常表示"更多设置"，放这里反而误导（方案 §3.4）。 -->
                 <!-- BUG-032：设置入口从右下角常驻齿轮改为搜索框内图标 -->
                 <Button x:Name="SettingsBtn" Grid.Column="2" Width="28" Height="28" Margin="0,0,6,0"
                         Cursor="Hand" ToolTip="{DynamicResource Main.Settings.Tip}"
@@ -611,11 +682,130 @@
                             Click="TileMenuOpen_Click" />
                     <Button x:Name="MenuLocateItem" Content="{DynamicResource Main.Menu.Locate}" Style="{StaticResource MenuButtonStyle}"
                             Click="TileMenuLocate_Click" />
+                    <!-- v3.0.0（需求② S-D）：失效的手动项才有「重新定位」 -->
+                    <Button x:Name="MenuRelinkItem" Content="{DynamicResource Main.Menu.Relink}" Style="{StaticResource MenuButtonStyle}"
+                            Visibility="Collapsed" Click="TileMenuRelink_Click" />
                     <Border Height="1" Background="#1FFFFFFF" Margin="10,4" />
                     <Button x:Name="MenuRemoveItem" Content="{DynamicResource Main.Menu.Remove}" Style="{StaticResource MenuButtonStyle}"
                             Click="TileMenuRemove_Click" />
                 </StackPanel>
             </Border>
         </Canvas>
+
+        <!-- v3.0.0（需求② §3.5）：网格空白处右键打开的菜单。
+             P-04（v3.0.1 首发前修正）：删掉「页面管理 / 排序设置（后续版本）」两个置灰入口 ——
+             路线图不属于产品 UI。最终只保留 添加图标 / 整理图标 / 设置… 三项。 -->
+        <Canvas x:Name="BlankMenuLayer" Visibility="Collapsed" Background="Transparent"
+                MouseLeftButtonDown="BlankMenuBackdrop_Click">
+            <Border x:Name="BlankMenuPanel" Width="236" Background="#F5171B22"
+                    BorderBrush="#33FFFFFF" BorderThickness="1" CornerRadius="10" Padding="4">
+                <Border.Effect>
+                    <DropShadowEffect BlurRadius="18" ShadowDepth="4" Opacity="0.55" Color="Black" />
+                </Border.Effect>
+                <StackPanel>
+                    <Button x:Name="BlankAddIconItem" Content="{DynamicResource Main.Menu.AddIcon}"
+                            Style="{StaticResource MenuButtonStyle}" Click="MenuAddIcon_Click" />
+                    <Button x:Name="BlankWiggleItem" Content="{DynamicResource Main.Menu.Wiggle}"
+                            Style="{StaticResource MenuButtonStyle}" Click="MenuWiggle_Click" />
+                    <Border Height="1" Background="#1FFFFFFF" Margin="10,4" />
+                    <Button x:Name="BlankSettingsItem" Content="{DynamicResource Main.Menu.Settings}"
+                            Style="{StaticResource MenuButtonStyle}" Click="MenuSettings_Click" />
+                </StackPanel>
+            </Border>
+        </Canvas>
+
+        <!-- v3.0.1（O-02 方向 A / P-07 样式补充）：首次检测到多显示器时的一次性引导 —— 卡片即选项。
+             · 屏幕卡片本身可点击，点击即固定到该屏；当前策略对应的卡片高亮；
+             · 删掉「固定到屏幕 N」按钮行，底部恒定只有「跟随鼠标（推荐）」1 个主按钮；
+             · 卡片区 WrapPanel 自动换行（每行 ≤3，弹窗宽度封顶 480 DIP），>9 屏时由 ScrollViewer 滚动；
+             · 标题 / 副标题 / 底部小字保持不变；×/Esc 等价「跟随鼠标」并在底部小字写明；
+             · P-07：只在 WakeScreenAskDone=false 时出现一次，之后屏幕配置怎么变都不再自动弹。 -->
+        <Grid x:Name="ScreenGuide" Visibility="Collapsed" Background="#73000000">
+            <Border HorizontalAlignment="Center" VerticalAlignment="Center" CornerRadius="20"
+                    Background="#F2262D38" BorderBrush="#3DFFFFFF" BorderThickness="1"
+                    Padding="26,24,26,20" MinWidth="420" MaxWidth="480">
+                <Border.Effect>
+                    <DropShadowEffect BlurRadius="36" ShadowDepth="8" Opacity="0.7" Color="Black" />
+                </Border.Effect>
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+
+                    <Grid Grid.Row="0">
+                        <TextBlock x:Name="ScreenGuideTitle" FontSize="17" FontWeight="SemiBold"
+                                   Foreground="#F5FFFFFF" VerticalAlignment="Center" />
+                        <Button x:Name="ScreenGuideClose" HorizontalAlignment="Right" VerticalAlignment="Top"
+                                Width="26" Height="26" Margin="0,-8,-10,0" Cursor="Hand"
+                                ToolTip="{DynamicResource Main.Guide.CloseTip}"
+                                Click="ScreenGuideClose_Click" Focusable="False" Background="Transparent">
+                            <Button.Template>
+                                <ControlTemplate TargetType="Button">
+                                    <Border x:Name="Bg" CornerRadius="13" Background="#00000000">
+                                        <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                    </Border>
+                                    <ControlTemplate.Triggers>
+                                        <Trigger Property="IsMouseOver" Value="True">
+                                            <Setter TargetName="Bg" Property="Background" Value="#33FFFFFF" />
+                                        </Trigger>
+                                    </ControlTemplate.Triggers>
+                                </ControlTemplate>
+                            </Button.Template>
+                            <TextBlock Text="&#xE711;" FontFamily="Segoe MDL2 Assets" FontSize="12"
+                                       Foreground="#B3FFFFFF" />
+                        </Button>
+                    </Grid>
+
+                    <TextBlock Grid.Row="1" Text="{DynamicResource Main.Guide.Desc}" FontSize="12.5"
+                               Foreground="#B3FFFFFF" Margin="0,8,0,18" TextWrapping="Wrap" />
+
+                    <!-- 屏幕卡片由 ShowScreenGuide 动态生成：WrapPanel 每行最多 3 张、超出自动换行；
+                         MaxHeight 封顶后由 ScrollViewer 承接 >9 屏的情况，弹窗不会无限撑高。 -->
+                    <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto"
+                                  HorizontalScrollBarVisibility="Disabled" MaxHeight="340"
+                                  Margin="0,0,0,18">
+                        <WrapPanel x:Name="ScreenGuideCards" Orientation="Horizontal" />
+                    </ScrollViewer>
+
+                    <!-- P-07：按钮恒定 1 个（跟随鼠标）。选屏交给上面的卡片点击 -->
+                    <UniformGrid x:Name="ScreenGuideButtons" Grid.Row="3" Columns="1" />
+
+                    <TextBlock Grid.Row="4" Text="{DynamicResource Main.Guide.CloseHint}" FontSize="11.5"
+                               Foreground="#80FFFFFF" Margin="0,14,0,0" TextWrapping="Wrap" />
+                </Grid>
+            </Border>
+        </Grid>
+
+        <!-- v3.0.1 首发前修正（P-01）：重复目标的应用内确认卡片。
+             原生对话框不再被劫持标题/按钮：查重命中直接关窗，由这张卡片问「定位到已有 / 重新选择」。
+             放在所有覆盖层最后 = 最上层；点卡片外遮罩或按 Esc 等同取消。 -->
+        <Grid x:Name="DupCardLayer" Visibility="Collapsed" Background="#73000000"
+              MouseLeftButtonDown="DupBackdrop_Click">
+            <Border HorizontalAlignment="Center" VerticalAlignment="Center" CornerRadius="18"
+                    Background="#F2262D38" BorderBrush="#3DFFFFFF" BorderThickness="1"
+                    Padding="28,24,28,20" MinWidth="360" MaxWidth="440">
+                <Border.Effect>
+                    <DropShadowEffect BlurRadius="36" ShadowDepth="8" Opacity="0.7" Color="Black" />
+                </Border.Effect>
+                <StackPanel>
+                    <TextBlock x:Name="DupCardTitle" FontSize="17" FontWeight="SemiBold"
+                               Foreground="#F5FFFFFF" Margin="0,0,0,10" />
+                    <TextBlock x:Name="DupCardBody" FontSize="13" Foreground="#CCFFFFFF"
+                               TextWrapping="Wrap" Margin="0,0,0,24" />
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                        <Button Content="{DynamicResource Main.Dup.Reselect}"
+                                Style="{StaticResource GuideButtonStyle}" Padding="16,9"
+                                Margin="0,0,10,0" Click="DupReselect_Click" />
+                        <Button Content="{DynamicResource Main.Dup.Locate}"
+                                Style="{StaticResource GuideButtonPrimaryStyle}" Padding="16,10"
+                                Click="DupLocate_Click" />
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+        </Grid>
     </Grid>
 </Window>

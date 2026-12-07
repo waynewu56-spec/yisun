@@ -2,7 +2,7 @@
 
 > **文档与代码不一致时，以代码为准。** 改代码里的设计数值必须同步改本文档（见 CONTRIBUTING.md 的 PR 检查清单）。
 > 本文所有数值均取自源码，每个数值后面标注了常量名/文件，便于核对。
-> 最后校对：v2.9.1（2026-12-05）· 校对方式：逐项对照 `Services/DesignTokens.cs`、`Services/LayoutSpec.cs`、`Services/LayoutLimits.cs`、`MainWindow.Motion.cs`、`Styles/SettingsTheme.xaml`
+> 最后校对：v3.0.1（2026-12-07）· 校对方式：逐项对照 `Services/DesignTokens.cs`、`Services/LayoutSpec.cs`、`Services/LayoutLimits.cs`、`Services/ScreenTarget.cs`、`MainWindow.Motion.cs`、`MainWindow.Displays.cs`、`MainWindow.xaml`、`Styles/SettingsTheme.xaml`
 
 ---
 
@@ -189,6 +189,41 @@ r_inner = max(0, r_outer − padding)
 | 洗色 | 黑 α 0.03 + 按背景亮度自适应压深色 | `ScrimAlpha` / `ApplyCardGlass` |
 | 档位 | 毛玻璃（桌面快照）/ 纯色 | `BackgroundMode` |
 
+### 6.4 多屏定位（v3.0.0）
+
+多屏不是「把主屏参数乘个系数」—— 每块屏有自己的原点与缩放比例，混着算必歪。规则：
+
+| 项 | 规则 | 出处 |
+|---|---|---|
+| 屏幕编号 | **主屏固定 1 号**，其余按「上→下、左→右」排序；编号跨会话稳定（"固定到屏幕 2"不会明天变成别的屏） | `ScreenTarget.Enumerate` |
+| 目标屏 | 默认跟随鼠标（`MonitorFromPoint`）；可固定到 N 号；目标屏断连 → 回落主屏并提示一次 | `ScreenTarget.Resolve` |
+| 尺寸来源 | 目标屏的 `rcMonitor`（物理像素）+ `GetDpiForMonitor(MDT_EFFECTIVE_DPI)`，DIP = 像素 / scale | 同上 |
+| 定位方式 | **两段式**：① 写 DIP 属性（`Left/Top/Width/Height`）让 WPF 同步 `DpiScale`；② 再用 `SetWindowPos` 以**物理像素**重钉一次 | `MainWindow.Displays.ApplyMonitorGeometry` |
+| 吸附校正 | `GetWindowRect` 比对目标矩形，偏 > 1px 才钉；`DpiChanged` / `Show` 后排队一次，`_reassertQueued` 去重 | `SnapToMonitor` / `QueueReassert` |
+| 快照 | 按**目标屏**的 `X/Y/Width/Height` 抓，再按虚拟桌面比例裁 | `BackdropSnapshot.Capture(monitor)` |
+| 单屏兜底 | 拿不到屏表 → 走 v2.9.1 的 `FitToPrimaryLegacy()`，行为逐行一致 | `MainWindow.Displays.cs` |
+
+> 为什么必须两段式：混合 DPI 下第一次跨屏时 WPF 的 DIP→像素换算仍按旧屏的比例，直接算会差一截；
+> 先让它把 `DpiScale` 刷新过来，再用物理像素钉死，才不会出现「差 1~2px 的边框留在屏幕上」。
+
+### 6.5 多屏引导卡（v3.0.1 首发前修正，方向 A 卡片式选屏）
+
+**首次**检测到 2 块及以上屏幕时，在**目标屏正中**弹一张不透明卡片，压半透明遮罩；之后**永不自动弹**（含分辨率变化、插拔屏、单双屏切换、右键打断）：
+
+| 项 | 值 | 出处 |
+|---|---|---|
+| 遮罩 | `#73000000`（约 45% 黑），铺满目标屏 | `MainWindow.xaml` → `ScreenGuide` |
+| 卡片 | 圆角 20、`Padding=30,24,30,20`、`MaxWidth=480`、不透明 | 同上 |
+| 屏卡 | **卡片即选项**：点卡片 = 固定到该屏；宽 138、矩形框标「主屏 / 扩展屏」，下方「屏幕 N」+ 分辨率 · 缩放；当前策略对应卡片高亮 | `MainWindow.Displays.MakeScreenCard` / `ScreenCard_Click` |
+| 排布 | `WrapPanel` 每行 ≤3 自动换行；`ScrollViewer` 承接 >9 屏（不无限撑高） | `MainWindow.xaml` → `ScreenGuideCards` |
+| 按钮 | 底部 `UniformGrid Columns = 1`，**只保留 1 个「跟随鼠标（推荐）」**；「固定到屏幕 N」按钮行已删（改由卡片承担） | `MakeGuideButton` |
+| 推荐态 | 实底白胶囊 `GuideButtonPrimaryStyle`，其余幽灵 `GuideButtonStyle` | `MainWindow.xaml` |
+| 关闭 | 右上角 × 与 `Esc` 都等于「跟随鼠标」，toast「已按「跟随鼠标」启动」；点卡片 / 按钮 / × / Esc 一律落盘并关闭 | `ApplyScreenGuideChoice` |
+
+> 弹出条件只看 `WakeScreenAskDone`（首次之后永不自动弹），不再看 `WakeScreenAskSig`（保留字段仅作诊断）。
+> 所有关闭路径都必须写 `WakeScreenAskDone=true` 并 `ConfigStore.Save`；右键菜单打断时只落盘、不偷改 `WakeScreen`。
+> 3 屏以上「副屏」语义混乱，统一改叫「扩展屏」（`Main.Guide.Secondary`）。卡片底部小字写明「关闭 = 跟随鼠标」。
+
 ---
 
 ## 七、动效自检口径（改数值前先看这里）
@@ -218,5 +253,7 @@ r_inner = max(0, r_outer − padding)
 | 6 | 洗色 0.03 | `DesignTokens.ScrimAlpha = 0.03` | ✅ |
 | 7 | 模糊强度两档 20/45 | `ConfigMigration.AlphaStops = {20,45}` | ✅ |
 | 8 | 错峰行步长 12ms | `MainWindow.StaggerRowStepMs = 12` | ✅ |
+| 9 | 主屏固定 1 号 | `ScreenTarget.Enumerate`（主屏优先，其余上→下、左→右） | ✅ |
+| 10 | 吸附容差 1px | `MainWindow.Displays.SnapToMonitor`（`> 1px` 才重钉） | ✅ |
 
-> 这 8 条里有 6 条已被自动化测试覆盖（`tests/LaunchDeck.Tests`），其余两条（峰值、步长）由 `--animetest` 覆盖。
+> 这 10 条里有 6 条已被自动化测试覆盖（`tests/LaunchDeck.Tests`），其余（峰值、步长、屏号、容差）由 `--animetest` / `--screentest` 覆盖。

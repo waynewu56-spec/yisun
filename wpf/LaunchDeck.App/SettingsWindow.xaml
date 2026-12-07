@@ -152,6 +152,29 @@
                         </StackPanel>
                     </Border>
 
+                    <!-- v3.0.0（需求① FR-M08 / AC-M4）：唤起屏幕。
+                         单屏时**整块置灰不可选**，并写明"仅在检测到多显示器时可用" ——
+                         不是隐藏起来（隐藏了用户会以为软件不支持多屏）。 -->
+                    <Border x:Name="WakeScreenCard" Style="{StaticResource Card}">
+                        <StackPanel>
+                            <Grid Style="{StaticResource Row}">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <StackPanel>
+                                    <TextBlock Text="{DynamicResource Set.Screen.Title}" Style="{StaticResource RowTitle}" />
+                                    <TextBlock Text="{DynamicResource Set.Screen.Desc}" Style="{StaticResource RowDesc}" />
+                                </StackPanel>
+                                <ComboBox x:Name="WakeScreenBox" Grid.Column="1" Style="{StaticResource Combo}"
+                                          Width="210" SelectionChanged="OnWakeScreenChanged" />
+                            </Grid>
+                            <TextBlock x:Name="WakeScreenNote" Text="{DynamicResource Set.Screen.SingleNote}"
+                                       Style="{StaticResource RowDesc}" Foreground="#8AB4F8"
+                                       TextWrapping="Wrap" Margin="0,2,0,4" Visibility="Collapsed" />
+                        </StackPanel>
+                    </Border>
+
                     <Border Style="{StaticResource Card}">
                         <StackPanel>
                             <Grid Style="{StaticResource Row}">
@@ -395,6 +418,23 @@
                             </StackPanel>
                             <ToggleButton x:Name="AutoRefreshCheck" Grid.Column="1" Style="{StaticResource Switch}"
                                           Click="AutoRefreshCheck_Click" />
+                        </Grid>
+                    </Border>
+
+                    <!-- v3.0.1（O-03）：空白处单击隐藏（用户诉求推翻 D-03 旧决策，默认开） -->
+                    <Border Style="{StaticResource Card}">
+                        <Grid Style="{StaticResource Row}">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel>
+                                <TextBlock Text="{DynamicResource Set.ClickBlank.Title}" Style="{StaticResource RowTitle}" />
+                                <TextBlock Text="{DynamicResource Set.ClickBlank.Desc}"
+                                           Style="{StaticResource RowDesc}" />
+                            </StackPanel>
+                            <ToggleButton x:Name="ClickBlankCheck" Grid.Column="1" Style="{StaticResource Switch}"
+                                          Click="ClickBlankCheck_Click" />
                         </Grid>
                     </Border>
 

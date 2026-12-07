@@ -13,6 +13,8 @@ public sealed class ScanSources
     public const string CommonStartMenuLabel = "公共开始菜单";
     public const string DesktopLabel = "桌面快捷方式";
     public const string InstalledLabel = "已安装应用";
+    /// <summary>v3.0.0（需求②）：用户手动添加的条目。不进扫描，来源标签只用于隐藏列表与排查。</summary>
+    public const string CustomLabel = "自定义";
 
     public bool StartMenu { get; set; } = true;
     public bool CommonStartMenu { get; set; } = true;

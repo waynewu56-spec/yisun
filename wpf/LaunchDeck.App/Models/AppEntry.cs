@@ -2,6 +2,7 @@
 using System.Runtime.CompilerServices;
 using System.Windows;
 using System.Windows.Media.Imaging;
+using LaunchDeck.Services;
 
 namespace LaunchDeck.Models;
 
@@ -12,6 +13,7 @@ public sealed class AppEntry : INotifyPropertyChanged
     private List<AppEntry>? _members;
     private PreviewGridSpec? _previewGrid;
     private int _previewGridFor = -1;
+    private bool _isMissing;
 
     public required string Kind { get; init; } // win32 | uwp | folder
     /// <summary>win32 = exe 路径；uwp = AUMID（应用用户模型 ID，用于激活）；folder = 空</summary>
@@ -69,6 +71,31 @@ public sealed class AppEntry : INotifyPropertyChanged
 
     /// <summary>空位占位（Kind=hole）不参与命中测试：删掉的图标原位留白，点穿到背景</summary>
     public bool TileHitTestVisible => Kind != "hole";
+
+    /// <summary>v3.0.0（需求② S-D）：目标已失效（文件/文件夹被移走或删除）。
+    /// 只对手动添加的条目生效，扫描项失效会被差量扫描直接移除。</summary>
+    public bool IsMissing
+    {
+        get => _isMissing;
+        set
+        {
+            if (_isMissing == value) return;
+            _isMissing = value;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(TileOpacity));
+            OnPropertyChanged(nameof(MissingBadgeVisibility));
+            OnPropertyChanged(nameof(MissingBadgeTip));
+        }
+    }
+
+    /// <summary>失效条目压暗，但**仍然可点**（点了给轻提示，而不是静默无反应）</summary>
+    public double TileOpacity => _isMissing ? 0.45 : 1.0;
+
+    /// <summary>角标（红色 !）：不参与命中，悬停显示「目标不存在」</summary>
+    public Visibility MissingBadgeVisibility => _isMissing ? Visibility.Visible : Visibility.Collapsed;
+
+    /// <summary>角标提示文案（XAML 直接绑，避免再写转换器）</summary>
+    public string MissingBadgeTip => _isMissing ? Loc.T("Main.Tile.MissingTip") : "";
 
     /// <summary>与 <see cref="TileSlot"/> 对齐：文件夹展开视图直接用条目做数据源时也是可见的</summary>
     public Visibility TileVisibility => Visibility.Visible;

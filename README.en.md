@@ -9,7 +9,7 @@
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11-blue?style=flat-square)](#download)
 [![.NET 8](https://img.shields.io/badge/.NET-8-512BD4?style=flat-square)](#build)
 [![build](https://github.com/waynewu56-spec/yisun/actions/workflows/build.yml/badge.svg)](https://github.com/waynewu56-spec/yisun/actions/workflows/build.yml)
-[![tests](https://img.shields.io/badge/tests-34%20passed-4C8DFF.svg)](tests/LaunchDeck.Tests)
+[![tests](https://img.shields.io/badge/tests-82%20passed-4C8DFF.svg)](tests/LaunchDeck.Tests)
 
 **One keystroke, every app in sight.**
 
@@ -17,7 +17,7 @@
 
 A free and open-source **full-screen app launcher for Windows**, inspired by **macOS Launchpad**: press a hotkey and a beautiful app grid fills the screen — pinyin search, drag-and-drop folders, and a live blurred desktop backdrop. A modern replacement for hunting through the Start Menu.
 
-[Download](#download) · [Features](#features) · [Trust](#trust) · [Build](#build) · [Usage](#usage) · [FAQ](#faq)
+[Download](#download) · [Features](#features) · [Changelog](CHANGELOG.md) · [Trust](#trust) · [Build](#build) · [Usage](#usage) · [FAQ](#faq)
 
 </div>
 
@@ -65,6 +65,10 @@ Auto-fit on / off — same values, same layout (v2.6.2):
 - **Settings**: card-based dark UI, every change applies instantly and persists; four app-source toggles, one-click restore in the hidden list; manual update check in About (only ever touches GitHub when you click it); sponsor page stays quiet
 - **Low memory**: after dismissal the app "settles down" — background timers stop, off-screen page caches are released, and the working set is handed back to the system. Task Manager memory drops from 300+ MB to ~20 MB and stays there; wake-up speed is unaffected (measured ≤ +15 ms, imperceptible)
 - **Bilingual UI** (v2.9.0): switch between 简体中文 and English right in Settings — applies instantly, no restart
+- **Multi-monitor wake** (v3.0): launches on the screen under the cursor by default, or pin it to a specific monitor; stays correctly positioned even with mixed DPI scaling (e.g. 100% + 200%); monitor numbering is stable across sessions and a disconnected target falls back to the primary monitor. Change it anytime in Settings → General → Wake screen (disabled on a single-monitor setup)
+- **Add any icon** (v3.0): right-click empty grid space → *Add icon*, pick `.lnk` / `.exe` / `.url` apps or a whole folder from a native dialog; automatic duplicate detection, missing targets grey out with a badge and can be re-linked, **paths are parsed only, never executed**
+- **Click-to-dismiss** (v3.0): click empty space to hide the launcher (on by default, toggle in Settings → Behavior), with guards against accidental dismissal while dragging, browsing a folder, using a context menu, or exiting search/edit mode
+- **One-time multi-monitor guide** (v3.0): a card-style screen picker shown once when multiple monitors are first detected — never pops up again automatically; always editable in Settings
 
 ## Trust
 
@@ -97,8 +101,8 @@ One-shot release build (portable zip + installer; installer needs [Inno Setup 6]
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File tools\build-release.ps1
-# → dist\Yisun-Portable-v2.9.1.zip
-# → dist\Yisun-Setup-v2.9.1.exe
+# → dist\Yisun-Portable-v3.0.1.zip
+# → dist\Yisun-Setup-v3.0.1.exe
 ```
 
 > The version number is written exactly once, in `<Version>` inside `wpf/LaunchDeck.App/LaunchDeck.App.csproj`.
@@ -115,10 +119,11 @@ Icon regeneration (only if redesigning): `python tools/make-icon.py`, outputs `A
 | Drag one tile onto another | Hover ~0.6 s to merge into a folder |
 | Drag to the left/right screen edge | Page (hover ~0.4 s) |
 | Drag out of a card / dissolve a folder | Members return to their original slots; page boundaries stay put |
-| Right-click a tile | Open / Hide / Rename (folders) |
-| Settings page | Hotkey, paging, backdrop, folder grid, hidden list, autostart, **language** |
+| Right-click a tile | Open / Hide / Rename (folders) / Hide app / Re-link a missing target |
+| Right-click empty grid space | *Add icon* → native dialog to pick an app / shortcut / folder |
+| Settings page | Hotkey, paging, backdrop, folder grid, hidden list, autostart, language, **wake screen** (multi-monitor), **click-to-dismiss**, custom icon management |
 
-Data directory: `%APPDATA%\Yisun` (`layout.json` arrangement, `folders.json` folders, `hidden.json` hidden list, `config.json` settings, `cache\` icon cache, `launch.log` diagnostics).
+Data directory: `%APPDATA%\Yisun` (`layout.json` arrangement, `folders.json` folders, `hidden.json` hidden list, `config.json` settings, `custom-apps.json` custom icons, `cache\` icon cache, `launch.log` diagnostics).
 
 ## Project layout
 
@@ -127,6 +132,8 @@ Data directory: `%APPDATA%\Yisun` (`layout.json` arrangement, `folders.json` fol
 | `wpf/LaunchDeck.App/` | Main project (WPF / .NET 8). The **namespace is still `LaunchDeck`** — only the assembly was renamed, avoiding a 7000-line using migration |
 | `wpf/LaunchDeck.App/Services/AppPaths.cs` | Single source of truth for the data directory + one-time legacy migration |
 | `wpf/LaunchDeck.App/MainWindow.xaml.cs` | Main window: drag targets, hover intent, merge preview, folders |
+| `wpf/LaunchDeck.App/MainWindow.Displays.cs` + `Services/ScreenTarget.cs` | v3.0 multi-monitor positioning: monitor enumeration/numbering, follow-cursor or pinned screen, mixed-DPI conversion, disconnect fallback |
+| `wpf/LaunchDeck.App/MainWindow.AddIcon.cs` + `Services/AddIconDialog.cs` / `CustomApps.cs` | v3.0 add-icon: native dialog takeover, path parsing whitelist, dedup & atomic persistence |
 | `wpf/LaunchDeck.App/MainWindow.Spring.cs` | Make-way springs, FLIP reflow animation, paging displacement |
 | `wpf/LaunchDeck.App/MainWindow.Motion.cs` | Wake/dismiss motion polish (v2.8.0) |
 | `wpf/LaunchDeck.App/Services/Loc.cs` + `Resources/Lang.*.xaml` | Bilingual UI dictionaries (v2.9.0) |
@@ -137,6 +144,7 @@ Data directory: `%APPDATA%\Yisun` (`layout.json` arrangement, `folders.json` fol
 | `DESIGN.md` | Design spec: motion durations & curves, type ramp, corner radii & concentric-corners formula, layout closed-form rules, color tokens |
 | `CONTRIBUTING.md` | Environment requirements, build & self-checks, branching & PR guide, PR checklist |
 | `SECURITY.md` | Private vulnerability reporting, scope table, factual notes on screen capture & network behavior |
+| `CHANGELOG.md` | Public changelog (append a section on every release) |
 | `.github/workflows/build.yml` | CI: build (warnings-as-errors) → test → package → version-consistency check → upload artifacts / tag releases |
 | `installer/` | Inno Setup script + Simplified Chinese language pack + portable-readme template |
 | `tools/build-release.ps1` | One-shot release (publish → zip → Setup) |
@@ -147,7 +155,7 @@ Data directory: `%APPDATA%\Yisun` (`layout.json` arrangement, `folders.json` fol
 
 ## Download
 
-Grab either package from [Releases](https://github.com/waynewu56-spec/yisun/releases/latest):
+Grab either package from [Releases](https://github.com/waynewu56-spec/yisun/releases/latest). **The current version is v3.0.1** — the first public v3.0 release (multi-monitor wake + free icon adding); see the [Changelog](CHANGELOG.md) for the full version history:
 
 | File | Notes |
 |---|---|

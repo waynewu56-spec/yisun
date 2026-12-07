@@ -201,9 +201,140 @@ internal static class NativeMethods
     public static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int x, int y, int cx, int cy, uint flags);
 
     public static readonly IntPtr HWND_TOPMOST = new(-1);
+    public static readonly IntPtr HWND_NOTOPMOST = new(-2);
+    public static readonly IntPtr HWND_TOP = new(0);
     public const uint SWP_NOSIZE = 0x0001;
     public const uint SWP_NOMOVE = 0x0002;
+    public const uint SWP_NOZORDER = 0x0004;
     public const uint SWP_NOACTIVATE = 0x0010;
+    public const uint SWP_NOOWNERZORDER = 0x0200;
+    public const uint SWP_SHOWWINDOW = 0x0040;
+
+    // ---------- v3.0.1：把原生模态对话框从置顶主窗下面捞出来 ----------
+    // 启动台是 Topmost 全屏窗（MainWindow.xaml 里写死 Topmost="True"）。原生 #32770 文件对话框
+    // 抢前台失败时会被压在下面：用户看得到按钮却点不到，鼠标点击落到启动台网格上。
+    // 这里的做法是"先降主窗置顶，再把对话框提到前台"，两条都做才稳。
+
+    public const uint GW_OWNER = 4;
+
+    [DllImport("user32.dll")]
+    public static extern IntPtr GetWindow(IntPtr hWnd, uint uCmd);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    public static extern int GetClassName(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);
+
+    public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+
+    [DllImport("user32.dll")]
+    public static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
+
+    public delegate bool EnumChildProc(IntPtr hWnd, IntPtr lParam);
+
+    [DllImport("user32.dll")]
+    public static extern bool EnumChildWindows(IntPtr hWndParent, EnumChildProc lpEnumFunc, IntPtr lParam);
+
+    [DllImport("user32.dll")]
+    public static extern bool BringWindowToTop(IntPtr hWnd);
+
+    /// <summary>找出属于当前进程、owner 为主窗的 #32770 模态对话框（找不到返回 Zero）</summary>
+    public static IntPtr FindOwnedDialog(IntPtr owner)
+    {
+        var found = IntPtr.Zero;
+        EnumWindows((hwnd, _) =>
+        {
+            if (!IsWindowVisible(hwnd)) return true;
+            if (GetWindow(hwnd, GW_OWNER) != owner) return true;
+            var sb = new StringBuilder(64);
+            if (GetClassName(hwnd, sb, sb.Capacity) == 0) return true;
+            if (!string.Equals(sb.ToString(), "#32770", StringComparison.OrdinalIgnoreCase)) return true;
+            found = hwnd;
+            return false; // 找到就停
+        }, IntPtr.Zero);
+        return found;
+    }
+
+    // ---------- v3.0.1：给原生对话框的主按钮补一条自己的处理路径 ----------
+    // 原生「打开」对话框在文件名为空时点主按钮，shell 内部直接 return —— 既不关窗也不发
+    // OnFileOk，导致「不选中 = 添加当前文件夹」这条无法实现。这里用 comctl32 的子类化
+    // 抢在 shell 前面处理 WM_COMMAND/IDOK：文件名空 → 由我们接管。
+
+    public const int WM_COMMAND = 0x0111;
+    public const int WM_CLOSE = 0x0010;
+    public const int IDOK = 1;
+    public const int BN_CLICKED = 0;
+
+    public delegate IntPtr SubclassProc(
+        IntPtr hWnd, uint uMsg, IntPtr wParam, IntPtr lParam, uint uIdSubclass, IntPtr dwRefData);
+
+    [DllImport("comctl32.dll", SetLastError = true)]
+    public static extern bool SetWindowSubclass(IntPtr hWnd, SubclassProc pfnSubclass, uint uIdSubclass, IntPtr dwRefData);
+
+    [DllImport("comctl32.dll", SetLastError = true)]
+    public static extern bool RemoveWindowSubclass(IntPtr hWnd, SubclassProc pfnSubclass, uint uIdSubclass);
+
+    [DllImport("comctl32.dll")]
+    public static extern IntPtr DefSubclassProc(IntPtr hWnd, uint uMsg, IntPtr wParam, IntPtr lParam);
+
+    // SetWindowSubclass 在 WPF 进程里会返回 FALSE（comctl32 未初始化，err=0），
+    // 所以老实走 SetWindowLongPtr 换 WndProc 这条老路。
+    public const int GWLP_WNDPROC = -4;
+
+    public delegate IntPtr WndProcDelegate(IntPtr hWnd, uint uMsg, IntPtr wParam, IntPtr lParam);
+
+    [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW", SetLastError = true)]
+    public static extern IntPtr SetWindowLongPtr(IntPtr hWnd, int nIndex, IntPtr dwNewLong);
+
+    [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW", SetLastError = true)]
+    public static extern IntPtr GetWindowLongPtr(IntPtr hWnd, int nIndex);
+
+    [DllImport("user32.dll", EntryPoint = "CallWindowProcW")]
+    public static extern IntPtr CallWindowProc(IntPtr lpPrevWndFunc, IntPtr hWnd, uint uMsg, IntPtr wParam, IntPtr lParam);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    public static extern IntPtr GetDlgItem(IntPtr hDlg, int nIDDlgItem);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    public static extern int GetWindowTextLength(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    public static extern bool PostMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+
+    /// <summary>原生文件对话框的「文件名」输入框 ID（cmb13）</summary>
+    public const int FileNameEditId = 1148;
+
+    /// <summary>在 parent 下按窗口类名找第一个子窗口（找不到返回 Zero）</summary>
+    public static IntPtr FindChildByClass(IntPtr parent, string className)
+    {
+        var found = IntPtr.Zero;
+        EnumChildWindows(parent, (hwnd, _) =>
+        {
+            var sb = new StringBuilder(64);
+            if (GetClassName(hwnd, sb, sb.Capacity) == 0) return true;
+            if (!string.Equals(sb.ToString(), className, StringComparison.OrdinalIgnoreCase)) return true;
+            found = hwnd;
+            return false;
+        }, IntPtr.Zero);
+        return found;
+    }
+
+    /// <summary>
+    /// 「文件名」框里的文字长度。cmb13 是 ComboBoxEx，文本有时落在它的子 Edit 上，
+    /// 两处都要看 —— 判错会让我们把"用户明明选了文件"误当成"什么都没选"。
+    /// </summary>
+    public static int FileNameTextLength(IntPtr hDlg)
+    {
+        var cmb = GetDlgItem(hDlg, FileNameEditId);
+        if (cmb == IntPtr.Zero) return 0;
+        var n = GetWindowTextLength(cmb);
+        if (n > 0) return n;
+        var edit = FindChildByClass(cmb, "Edit");
+        return edit == IntPtr.Zero ? 0 : GetWindowTextLength(edit);
+    }
+
+    /// <summary>v3.0.0（多屏）：取窗口在虚拟桌面里的**物理像素**矩形。
+    /// 混合 DPI 下 WPF 的 Left/Top/Width 是 DIP，跨屏后不可直接比对，必须回读真实像素做吸附校正。</summary>
+    [DllImport("user32.dll")]
+    public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
 
     [DllImport("dwmapi.dll")]
     public static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int value, int size);
@@ -369,6 +500,24 @@ internal static class NativeMethods
         IntPtr pbc,
         [MarshalAs(UnmanagedType.LPStruct)] Guid riid,
         [MarshalAs(UnmanagedType.Interface)] out IShellItemImageFactory ppv);
+
+    /// <summary>
+    /// v3.0.1 首发前修正（P-01）：确认卡片上的「重新选择」要把原生对话框的起始目录
+    /// 设回本次最后所在目录。<c>IFileDialog.SetFolder</c> 收的是 <c>IShellItem</c>，而上面那个
+    /// 重载按 riid 只给 <c>IShellItemImageFactory</c> —— 同一个 Win32 API 按 riid 返回不同接口，
+    /// 所以这里单独声明一份 out IShellItem 的签名（IID_IShellItem = 43826D1E-...）。
+    /// </summary>
+    /// <remarks>
+    /// BUG-0039：shell32.dll 的真实导出名只有 SHCreateItemFromParsingName（同一 API 按 riid
+    /// 返回不同接口），不存在 SHCreateItemFromParsingNameAsShellItem。不指定 EntryPoint 时
+    /// CLR 用方法名当导出名，抛 EntryPointNotFoundException。签名不动，仅指定真实导出名。
+    /// </remarks>
+    [DllImport("shell32.dll", EntryPoint = "SHCreateItemFromParsingName", CharSet = CharSet.Unicode, PreserveSig = false)]
+    public static extern void SHCreateItemFromParsingNameAsShellItem(
+        [MarshalAs(UnmanagedType.LPWStr)] string pszPath,
+        IntPtr pbc,
+        [MarshalAs(UnmanagedType.LPStruct)] Guid riid,
+        [MarshalAs(UnmanagedType.Interface)] out FileDialogNative.IShellItem ppv);
 
     [DllImport("gdi32.dll")]
     public static extern bool DeleteObject(IntPtr hObject);

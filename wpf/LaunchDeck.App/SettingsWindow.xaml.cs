@@ -140,12 +140,14 @@ public partial class SettingsWindow : Window
 
         SelectByTag(HotkeyBox, cfg.Hotkey);
         SelectByTag(LanguageBox, Loc.ToCfg(Loc.Choice));
+        ReloadWakeScreenBox();
         LoadGridSliders(cfg);
         UpdateLiveLayout();
         SelectByTag(HotCornerPosBox, cfg.HotCornerPosition);
         SelectByTag(FolderGridBox, cfg.FolderGridSide == 2 ? "2" : "3");
         SelectByTag(AlphaBox, App.SnapOverlayAlpha(cfg.OverlayAlpha).ToString());
         AutoRefreshCheck.IsChecked = cfg.AutoRefresh;
+        ClickBlankCheck.IsChecked = cfg.ClickBlankToHide;
 
         SourceStartMenuCheck.IsChecked = cfg.SourceStartMenu;
         SourceCommonCheck.IsChecked = cfg.SourceCommonStartMenu;
@@ -203,6 +205,7 @@ public partial class SettingsWindow : Window
         ApplyLinkAvailability();
         UpdateBackgroundNote();
         UpdateSourceHint();
+        ReloadWakeScreenBox();   // v3.0.0：多屏下拉项带屏幕几何，换语言要重建
         UpdateLiveLayout();
         ApplySliderLimits();
         ReloadHelpPane();
@@ -508,6 +511,25 @@ public partial class SettingsWindow : Window
         ShowToast(Loc.T(App.Config.AutoRefresh ? "Toast.AutoRefreshOn" : "Toast.AutoRefreshOff"));
     }
 
+    /// <summary>v3.0.1（O-03）：空白处单击隐藏启动台</summary>
+    private void ClickBlankCheck_Click(object sender, RoutedEventArgs e)
+    {
+        if (_loading) return;
+        App.Config.ClickBlankToHide = ClickBlankCheck.IsChecked == true;
+        SaveAndApply();
+        ShowToast(Loc.T(App.Config.ClickBlankToHide ? "Toast.ClickBlankOn" : "Toast.ClickBlankOff"));
+    }
+
+    /// <summary>v3.0.1 自检（--settingsact=clickblank）：点一次真实开关，走完整处理器 + 落盘</summary>
+    public bool ToggleClickBlank()
+    {
+        if (ClickBlankCheck is null) return false;
+        ClickBlankCheck.IsChecked = ClickBlankCheck.IsChecked != true;
+        ClickBlankCheck.RaiseEvent(
+            new System.Windows.RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+        return true;
+    }
+
     private void SourceCheck_Click(object sender, RoutedEventArgs e)
     {
         if (_loading) return;
@@ -548,6 +570,74 @@ public partial class SettingsWindow : Window
             ? Loc.F("Set.Source.HintOff", off)
             : Loc.T("Set.Source.Hint");
         SourceResetBtn.Visibility = anyOff ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    // ---------------- v3.0.0（需求① FR-M08）：唤起屏幕 ----------------
+
+    /// <summary>重建下拉项时不要当成用户操作（选中变化会触发保存）</summary>
+    private bool _buildingScreenBox;
+
+    /// <summary>
+    /// 重建「唤起屏幕」：跟随鼠标 + 每块屏一项。
+    /// 只有一块屏时整块置灰 + 显示「仅在检测到多显示器时可用」（AC-M4）——
+    /// 置灰而不是隐藏：用户需要知道这个能力存在，只是当前环境用不上。
+    /// </summary>
+    private void ReloadWakeScreenBox()
+    {
+        if (WakeScreenBox is null) return;
+
+        var monitors = _main.Displays;
+        var current = _main.WakeScreenChoice;
+
+        _buildingScreenBox = true;
+        try
+        {
+            WakeScreenBox.Items.Clear();
+            WakeScreenBox.Items.Add(new ComboBoxItem
+            {
+                Content = Loc.T("Set.Screen.Follow"),
+                Tag = ScreenTarget.FollowMouse
+            });
+            foreach (var m in monitors)
+            {
+                WakeScreenBox.Items.Add(new ComboBoxItem
+                {
+                    Content = Loc.F("Set.Screen.Fix", m.Index, m.Width, m.Height, (int)Math.Round(m.Scale * 100)),
+                    Tag = m.Index.ToString()
+                });
+            }
+
+            // 固定屏号在当前配置里不存在（屏被拔了）→ 落回"跟随鼠标"，避免下拉显示空白
+            var found = false;
+            foreach (var item in WakeScreenBox.Items.OfType<ComboBoxItem>())
+            {
+                if (!string.Equals(item.Tag as string, current, StringComparison.Ordinal)) continue;
+                WakeScreenBox.SelectedItem = item;
+                found = true;
+                break;
+            }
+            if (!found) WakeScreenBox.SelectedIndex = 0;
+        }
+        finally
+        {
+            _buildingScreenBox = false;
+        }
+
+        var multi = monitors.Count >= 2;
+        WakeScreenCard.IsEnabled = multi;
+        WakeScreenNote.Visibility = multi ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    private void OnWakeScreenChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_loading || _buildingScreenBox) return;
+        var tag = (WakeScreenBox.SelectedItem as ComboBoxItem)?.Tag as string ?? ScreenTarget.FollowMouse;
+        _main.SetWakeScreen(tag);   // 内部落盘 + 立刻按新屏重铺
+        UpdateLiveLayout();
+        ApplySliderLimits();
+        ShowToast(string.Equals(tag, ScreenTarget.FollowMouse, StringComparison.Ordinal)
+            ? Loc.T("Main.Toast.ScreenFollow")
+            : Loc.F("Main.Toast.ScreenSet", tag));
     }
 
     // ---------------- 网格布局滑杆（列/行/图标，拖动即生效） ----------------
@@ -671,6 +761,14 @@ public partial class SettingsWindow : Window
         if (cfg.Rows > 0 && cfg.Rows != rows) diffs.Add(Loc.F("Set.Live.RowsClamped", cfg.Rows, rows));
         if (cfg.IconPx > 0 && cfg.IconPx != icon) diffs.Add(Loc.F("Set.Live.IconClamped", cfg.IconPx, icon));
         if (diffs.Count > 0) sb.Append("｜" + string.Join(Loc.T("Common.Sep"), diffs));
+
+        // v3.0.0（需求① FR-M05 / AC-M6）：实况条同时说明"这份行列是哪块屏上生效的"，
+        // 否则用户看不出多屏下算的是副屏还是主屏。
+        if (_main.ActiveMonitor is { } am)
+        {
+            sb.Append("｜" + Loc.F("Set.Live.Screen", am.Index, am.Width, am.Height,
+                (int)Math.Round(am.Scale * 100)));
+        }
 
         LiveLayoutText.Text = sb.ToString();
     }

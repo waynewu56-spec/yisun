@@ -27,14 +27,18 @@ internal static class BackdropWallpaper
     private static DateTime _cachedStamp;
     private static int _cachedW;
     private static int _cachedH;
+    private static string _cachedMon = "";
     private static BitmapSource? _cached;
 
     /// <summary>最近一次生成底图的平均亮度（0~255）。壁纸偏亮时遮罩要压得更实，否则白字糊在背景上。</summary>
     public static double LastMeanLuma { get; private set; } = 128;
 
     /// <summary>返回已模糊的**全屏尺寸**位图；找不到壁纸或解码失败返回 null（调用方回退抓屏/亚克力）。
-    /// shape=false 时跳过色阶塑形（自检用来复现 v2.0.1 的观感做对照）。</summary>
-    public static BitmapSource? Build(int downscale = 4, int blurRadius = 0, int passes = 3, bool shape = true)
+    /// shape=false 时跳过色阶塑形（自检用来复现 v2.0.1 的观感做对照）。
+    /// v3.0.0（需求① FR-M06）：传 <paramref name="monitor"/> 时只返回**那一块屏**对应的区域，
+    /// 保证副屏唤起时底图不是主屏那块壁纸。不传 = 老行为（整块虚拟桌面）。</summary>
+    public static BitmapSource? Build(int downscale = 4, int blurRadius = 0, int passes = 3, bool shape = true,
+        MonitorInfo? monitor = null)
     {
         try
         {
@@ -43,17 +47,18 @@ internal static class BackdropWallpaper
 
             var vw = Math.Max(1, (int)SystemParameters.VirtualScreenWidth);
             var vh = Math.Max(1, (int)SystemParameters.VirtualScreenHeight);
+            var monKey = monitor is { } mm ? $"{mm.X},{mm.Y},{mm.Width}x{mm.Height}" : "";
             DateTime stamp;
             try { stamp = File.GetLastWriteTimeUtc(path); }
             catch { stamp = DateTime.MinValue; }
 
             if (shape && _cached is not null && _cachedPath == path && _cachedStamp == stamp
-                && _cachedW == vw && _cachedH == vh)
+                && _cachedW == vw && _cachedH == vh && _cachedMon == monKey)
             {
-                return _cached; // 同一张壁纸：直接用上次算好的
+                return _cached; // 同一张壁纸 + 同一块屏：直接用上次算好的
             }
 
-            var bmp = Compose(path, vw, vh, downscale, blurRadius, passes, shape);
+            var bmp = Compose(path, vw, vh, downscale, blurRadius, passes, shape, monitor);
             if (bmp is null) return null;
 
             if (shape)
@@ -62,6 +67,7 @@ internal static class BackdropWallpaper
                 _cachedStamp = stamp;
                 _cachedW = vw;
                 _cachedH = vh;
+                _cachedMon = monKey;
                 _cached = bmp;
             }
             return bmp;
@@ -77,9 +83,11 @@ internal static class BackdropWallpaper
     {
         _cached = null;
         _cachedPath = null;
+        _cachedMon = "";
     }
 
-    private static BitmapSource? Compose(string path, int vw, int vh, int downscale, int blurRadius, int passes, bool shape)
+    private static BitmapSource? Compose(string path, int vw, int vh, int downscale, int blurRadius, int passes,
+        bool shape, MonitorInfo? monitor)
     {
         byte[] bytes;
         try { bytes = File.ReadAllBytes(path); }
@@ -120,7 +128,45 @@ internal static class BackdropWallpaper
             if (shape) LastMeanLuma = BackdropSnapshot.ShapeInPlace(small);
 
             // 与快照档一致：返回 1/4 缩略图，交给 GPU 放大（C# 里全屏放大 + 柔化要 1.5s）
-            return BackdropSnapshot.ToBitmapSource(small);
+            var full = BackdropSnapshot.ToBitmapSource(small);
+            if (monitor is null) return full;
+            return CropToMonitor(full, monitor.Value) ?? full;
+        }
+    }
+
+    /// <summary>
+    /// 从"整块虚拟桌面"的底图里裁出目标屏那一块（v3.0.0 FR-M06）。
+    /// 全部按**物理像素**比例换算，混合 DPI 下也不会把副屏的位置算错。
+    /// </summary>
+    private static BitmapSource? CropToMonitor(BitmapSource full, MonitorInfo monitor)
+    {
+        try
+        {
+            var vx = Interop.NativeMethods.GetSystemMetrics(76);
+            var vy = Interop.NativeMethods.GetSystemMetrics(77);
+            var vw = Interop.NativeMethods.GetSystemMetrics(78);
+            var vh = Interop.NativeMethods.GetSystemMetrics(79);
+            if (vw <= 0 || vh <= 0) return null;
+
+            var sx = full.PixelWidth / (double)vw;
+            var sy = full.PixelHeight / (double)vh;
+            var x = (int)Math.Round((monitor.X - vx) * sx);
+            var y = (int)Math.Round((monitor.Y - vy) * sy);
+            var w = (int)Math.Round(monitor.Width * sx);
+            var h = (int)Math.Round(monitor.Height * sy);
+
+            x = Math.Clamp(x, 0, Math.Max(0, full.PixelWidth - 1));
+            y = Math.Clamp(y, 0, Math.Max(0, full.PixelHeight - 1));
+            w = Math.Clamp(w, 1, full.PixelWidth - x);
+            h = Math.Clamp(h, 1, full.PixelHeight - y);
+
+            var cropped = new CroppedBitmap(full, new Int32Rect(x, y, w, h));
+            cropped.Freeze();
+            return cropped;
+        }
+        catch
+        {
+            return null;
         }
     }
 
