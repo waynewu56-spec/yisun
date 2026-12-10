@@ -14,6 +14,7 @@ public sealed class AppEntry : INotifyPropertyChanged
     private PreviewGridSpec? _previewGrid;
     private int _previewGridFor = -1;
     private bool _isMissing;
+    private bool _isSelected;
 
     public required string Kind { get; init; } // win32 | uwp | folder
     /// <summary>win32 = exe 路径；uwp = AUMID（应用用户模型 ID，用于激活）；folder = 空</summary>
@@ -161,6 +162,18 @@ public sealed class AppEntry : INotifyPropertyChanged
 
     public Visibility IconVisibility => _icon is null ? Visibility.Collapsed : Visibility.Visible;
     public Visibility PlaceholderVisibility => _icon is null ? Visibility.Visible : Visibility.Collapsed;
+
+    /// <summary>整理模式多选高亮（不落盘，仅 UI）</summary>
+    public bool IsSelected
+    {
+        get => _isSelected;
+        set
+        {
+            if (_isSelected == value) return;
+            _isSelected = value;
+            OnPropertyChanged();
+        }
+    }
 
     public event PropertyChangedEventHandler? PropertyChanged;
 

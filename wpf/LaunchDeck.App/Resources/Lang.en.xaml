@@ -78,7 +78,7 @@
     <sys:String x:Key="Set.Hidden.Count">{0} hidden item(s)</sys:String>
     <sys:String x:Key="Set.Help.PageTitle">Help &amp; diagnostics</sys:String>
     <sys:String x:Key="Set.Help.Keys">Keyboard shortcuts</sys:String>
-    <sys:String x:Key="Set.Help.KeysBody">Shift+Tab — show / hide the grid (change it on the General page)&#10;Hot corner / middle double-click — show the grid (toggle and corner on the General page)&#10;Just type — instant search (Chinese, pinyin initials, process name)&#10;Enter — launch the only result; with several results, select first&#10;Arrow keys — move the focus ring · Tab / Shift+Tab to step through&#10;PgUp / PgDn — previous / next page&#10;Esc — leave search / folder / arrange mode / hide the grid&#10;Long press — enter arrange mode; right-click = open / show in folder / remove&#10;Del — in arrange mode, hide the focused item&#10;Drag — drop onto another icon to make a folder; drag to the screen edge to page</sys:String>
+    <sys:String x:Key="Set.Help.KeysBody">Shift+Tab — show / hide the grid (change it on the General page)&#10;Hot corner / middle double-click — show the grid (toggle and corner on the General page)&#10;Just type — instant search (Chinese, pinyin initials, process name)&#10;Enter — launch the only result; with several results, select first&#10;Arrow keys — move the focus ring · Tab / Shift+Tab to step through&#10;PgUp / PgDn — previous / next page&#10;Esc — leave search / folder / multi-select / arrange mode / hide the grid&#10;Long press — enter arrange mode; right-click = open / show in folder / remove&#10;Del — in arrange mode, hide the focused item&#10;Ctrl+click — multi-select in arrange mode; Ctrl+A selects the current page; drag any selected item to move the group&#10;Drag — drop onto another icon to make a folder; drag to the screen edge to page</sys:String>
     <sys:String x:Key="Set.Help.StatsTitle">Usage stats (local, 90 days, no network)</sys:String>
     <sys:String x:Key="Set.Help.Diag">Diagnostics</sys:String>
     <sys:String x:Key="Set.Help.DiagHint">The export contains redacted logs and settings (app paths are hashed) and nothing personal.</sys:String>
@@ -195,6 +195,10 @@
     <sys:String x:Key="Main.Menu.Remove">Remove</sys:String>
     <sys:String x:Key="Main.Folder.Untitled">Untitled folder</sys:String>
     <sys:String x:Key="Main.Folder.RenameTip">Click to rename</sys:String>
+    <sys:String x:Key="Main.Toast.MergeHint">Release to merge into a folder</sys:String>
+    <sys:String x:Key="Main.Toast.DragOutHint">Drag outside the card (top/bottom edge) and release</sys:String>
+    <sys:String x:Key="Main.Toast.DragOutFail">Could not move the item out of the folder</sys:String>
+    <sys:String x:Key="Main.Toast.MultiSelectHint">Multi-selected: drag any selected item to move the group</sys:String>
     <sys:String x:Key="Main.Status">{0} items · page {1}/{2} · {3}</sys:String>
     <sys:String x:Key="Main.Status.Searching">Searching: {0} results · </sys:String>
     <sys:String x:Key="Main.Status.Scanning">Scanning…</sys:String>

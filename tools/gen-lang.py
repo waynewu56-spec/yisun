@@ -120,9 +120,10 @@ T = [
      "Enter　　　启动唯一搜索结果；多结果时先选中再回车\n"
      "← → ↑ ↓　移动焦点环　·　Tab / Shift+Tab　顺序切换\n"
      "PgUp / PgDn　翻页\n"
-     "Esc　　　　退出搜索 / 文件夹 / 整理模式 / 隐藏网格\n"
+     "Esc　　　　退出搜索 / 文件夹 / 多选 / 整理模式 / 隐藏网格\n"
      "长按图标　　进入整理模式；右键图标 = 打开 / 打开文件位置 / 移除\n"
      "Del　　　　整理模式下隐藏焦点条目\n"
+     "Ctrl+单击　整理模式下多选；Ctrl+A 全选当前页；拖任一选中项整组移动\n"
      "拖拽　　　　拖到另一图标上合并为文件夹；拖到屏幕边缘跨页",
      "Shift+Tab — show / hide the grid (change it on the General page)\n"
      "Hot corner / middle double-click — show the grid (toggle and corner on the General page)\n"
@@ -130,9 +131,10 @@ T = [
      "Enter — launch the only result; with several results, select first\n"
      "Arrow keys — move the focus ring · Tab / Shift+Tab to step through\n"
      "PgUp / PgDn — previous / next page\n"
-     "Esc — leave search / folder / arrange mode / hide the grid\n"
+     "Esc — leave search / folder / multi-select / arrange mode / hide the grid\n"
      "Long press — enter arrange mode; right-click = open / show in folder / remove\n"
      "Del — in arrange mode, hide the focused item\n"
+     "Ctrl+click — multi-select in arrange mode; Ctrl+A selects the current page; drag any selected item to move the group\n"
      "Drag — drop onto another icon to make a folder; drag to the screen edge to page"),
     ("Set.Help.StatsTitle", "使用统计（本地 90 天，不联网）", "Usage stats (local, 90 days, no network)"),
     ("Set.Help.Diag", "诊断", "Diagnostics"),

@@ -78,7 +78,7 @@
     <sys:String x:Key="Set.Hidden.Count">共 {0} 条隐藏条目</sys:String>
     <sys:String x:Key="Set.Help.PageTitle">帮助与诊断</sys:String>
     <sys:String x:Key="Set.Help.Keys">快捷键</sys:String>
-    <sys:String x:Key="Set.Help.KeysBody">Shift+Tab　　唤起 / 隐藏网格（可在「通用」页修改）&#10;热角 / 中键双击　唤起网格（「通用」页可开关与换角落）&#10;直接键入　　即时搜索（支持中文、拼音首字母、进程名）&#10;Enter　　　启动唯一搜索结果；多结果时先选中再回车&#10;← → ↑ ↓　移动焦点环　·　Tab / Shift+Tab　顺序切换&#10;PgUp / PgDn　翻页&#10;Esc　　　　退出搜索 / 文件夹 / 整理模式 / 隐藏网格&#10;长按图标　　进入整理模式；右键图标 = 打开 / 打开文件位置 / 移除&#10;Del　　　　整理模式下隐藏焦点条目&#10;拖拽　　　　拖到另一图标上合并为文件夹；拖到屏幕边缘跨页</sys:String>
+    <sys:String x:Key="Set.Help.KeysBody">Shift+Tab　　唤起 / 隐藏网格（可在「通用」页修改）&#10;热角 / 中键双击　唤起网格（「通用」页可开关与换角落）&#10;直接键入　　即时搜索（支持中文、拼音首字母、进程名）&#10;Enter　　　启动唯一搜索结果；多结果时先选中再回车&#10;← → ↑ ↓　移动焦点环　·　Tab / Shift+Tab　顺序切换&#10;PgUp / PgDn　翻页&#10;Esc　　　　退出搜索 / 文件夹 / 多选 / 整理模式 / 隐藏网格&#10;长按图标　　进入整理模式；右键图标 = 打开 / 打开文件位置 / 移除&#10;Del　　　　整理模式下隐藏焦点条目&#10;Ctrl+单击　整理模式下多选；Ctrl+A 全选当前页；拖任一选中项整组移动&#10;拖拽　　　　拖到另一图标上合并为文件夹；拖到屏幕边缘跨页</sys:String>
     <sys:String x:Key="Set.Help.StatsTitle">使用统计（本地 90 天，不联网）</sys:String>
     <sys:String x:Key="Set.Help.Diag">诊断</sys:String>
     <sys:String x:Key="Set.Help.DiagHint">导出包内含脱敏日志与配置（应用路径以哈希代替），可直接发给开发排查；不含任何个人文件。</sys:String>
@@ -195,6 +195,10 @@
     <sys:String x:Key="Main.Menu.Remove">移除</sys:String>
     <sys:String x:Key="Main.Folder.Untitled">未命名文件夹</sys:String>
     <sys:String x:Key="Main.Folder.RenameTip">点击重命名</sys:String>
+    <sys:String x:Key="Main.Toast.MergeHint">松手合并为文件夹</sys:String>
+    <sys:String x:Key="Main.Toast.DragOutHint">拖到卡片外（上下边缘）松手即可移出</sys:String>
+    <sys:String x:Key="Main.Toast.DragOutFail">无法移出文件夹，请重试</sys:String>
+    <sys:String x:Key="Main.Toast.MultiSelectHint">已多选：拖任一选中项可整组移动</sys:String>
     <sys:String x:Key="Main.Status">共 {0} 个条目 · 第 {1}/{2} 页 · {3}</sys:String>
     <sys:String x:Key="Main.Status.Searching">搜索中：{0} 个结果 · </sys:String>
     <sys:String x:Key="Main.Status.Scanning">扫描中…</sys:String>

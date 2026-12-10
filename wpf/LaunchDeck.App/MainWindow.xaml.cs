@@ -146,6 +146,12 @@ public partial class MainWindow : Window
     // ---------------- FR-20 wiggle / FR-21 拖拽建文件夹状态 ----------------
     private bool _wiggleMode;
 
+    // 整理模式多选（Ctrl+单击）；拖起已选中项且数量>1 时整组移动
+    private readonly HashSet<AppEntry> _selected = new();
+    private List<AppEntry>? _dragSelection; // 本次拖拽要一起移动的条目（含主拖项），null/单 = 单拖
+    private bool _pressToggleSelect;        // 本次按下是 Ctrl 切换选中，不进入拖拽
+    private bool _multiSelectHintShown;
+
     // 图块按压/拖拽状态机：按压 → (移动>10px→拖拽) / (500ms→wiggle) / (松手→点击)
     private AppEntry? _pressEntry;
     private FrameworkElement? _pressTile;
@@ -1700,7 +1706,7 @@ public partial class MainWindow : Window
         switch (e.Key)
         {
             case Key.Escape:
-                // 退出顺序：搜索 → 文件夹展开视图 → wiggle → 隐藏网格
+                // 退出顺序：搜索 → 文件夹展开视图 → 多选 → wiggle → 隐藏网格
                 if (_searchMode)
                 {
                     ExitSearch();
@@ -1708,6 +1714,10 @@ public partial class MainWindow : Window
                 else if (FolderOverlay.Visibility == Visibility.Visible)
                 {
                     CloseFolder();
+                }
+                else if (_wiggleMode && _selected.Count > 0)
+                {
+                    ClearSelection();
                 }
                 else if (_wiggleMode)
                 {
@@ -1718,6 +1728,17 @@ public partial class MainWindow : Window
                     HideAnimated();
                 }
                 e.Handled = true;
+                break;
+            case Key.A:
+                // 整理模式 Ctrl+A：全选当前页非空位
+                if (_wiggleMode
+                    && FolderOverlay.Visibility != Visibility.Visible
+                    && !_searchMode
+                    && Keyboard.Modifiers.HasFlag(ModifierKeys.Control))
+                {
+                    SelectCurrentPage();
+                    e.Handled = true;
+                }
                 break;
             case Key.Up or Key.Down or Key.Left or Key.Right:
                 // 设计稿 a11y：方向键移动图标焦点（NFR-08 键盘全流程）
@@ -3331,10 +3352,24 @@ public partial class MainWindow : Window
         if (sender is not FrameworkElement fe || EntryOf(fe.DataContext) is not { } entry) return;
         if (entry.Kind == "hole") return; // 空位不可交互
 
+        _pressInFolderCard = IsInsideFolderCard(fe);
+        _pressToggleSelect = false;
+
+        // 整理模式 + Ctrl+单击：切换多选，不进入拖拽/长按
+        if (_wiggleMode
+            && !_pressInFolderCard
+            && FolderOverlay.Visibility != Visibility.Visible
+            && !_searchMode
+            && Keyboard.Modifiers.HasFlag(ModifierKeys.Control))
+        {
+            ToggleSelection(entry);
+            _pressToggleSelect = true;
+            return;
+        }
+
         _pressEntry = entry;
         _pressTile = fe;
         _pressPos = e.GetPosition(Root);
-        _pressInFolderCard = IsInsideFolderCard(fe);
         fe.CaptureMouse();
 
         _pressTimer ??= CreatePressTimer();
@@ -3381,13 +3416,15 @@ public partial class MainWindow : Window
         t.Tick += (_, _) =>
         {
             t.Stop();
+            // v2.9.2：已开始拖拽则绝不进整理；也不提前 ReleaseMouseCapture（否则 500ms 后拖不动）
             if (_pressEntry is null || _dragging) return;
+            // v2.9.2：文件夹展开视图内长按禁止进整理——EnterWiggle 会 CloseFolder，
+            // 捕获随成员树销毁，表现为"文件夹里的应用拖不出来"。
+            if (_pressInFolderCard || FolderOverlay.Visibility == Visibility.Visible) return;
 
             _pulseTimer?.Stop();
             _pulseTile = null;
             var tile = _pressTile;
-            tile?.ReleaseMouseCapture();
-            _pressTile = null;
 
             // I-1 ③达阈值：先"拎起"到 1.08，再进入整理模式（wiggle 会接管旋转，留一点时间让抬升被看见）
             if (tile is not null && !_wiggleMode) AnimateScale(tile, 1.08, DesignTokens.MotionBase);
@@ -3396,7 +3433,10 @@ public partial class MainWindow : Window
             lift.Tick += (_, _) =>
             {
                 lift.Stop();
-                if (_dragging) return; // 期间已经开始拖拽 → 不走整理模式
+                if (_dragging || _pressEntry is null) return; // 期间已经开始拖拽 → 不走整理模式
+                if (_pressInFolderCard || FolderOverlay.Visibility == Visibility.Visible) return;
+                // 仅在确认进入整理时才释放捕获；保留 _pressTile 供 EnterWiggle 使用
+                tile?.ReleaseMouseCapture();
                 EnterWiggle();         // FR-20：长按 ≥500ms 进入整理模式
             };
             lift.Start();
@@ -3421,7 +3461,10 @@ public partial class MainWindow : Window
             var dy = pos.Y - _pressPos.Y;
             if (Math.Abs(dx) > 10 || Math.Abs(dy) > 10)
             {
+                // v2.9.2：位移过阈值即作废长按进整理，避免与拖拽合并抢手势
                 _pressTimer?.Stop();
+                _pulseTimer?.Stop();
+                _pulseTile = null;
                 // 搜索结果是过滤视图，顺序 ≠ 真实格位：拖拽重排会打乱布局，直接不允许
                 if (_searchMode) return;
                 BeginItemDrag(pos);
@@ -3487,6 +3530,14 @@ public partial class MainWindow : Window
             UpdateFolderDragOpacity(Root.TranslatePoint(root, FolderCard));
             UpdateMemberReflow(Root.TranslatePoint(root, FolderMembers)); // 文件夹内拖拽也实时让位
         }
+        else if (_dragSelection is { Count: > 1 })
+        {
+            // 多选整组拖：禁用合并/微开/入夹悬停，只跟手 + 边缘翻页
+            ClearHoverVisual();
+            CancelMergePreview();
+            var ptPageHost = Root.TranslatePoint(root, PageHost);
+            UpdateDragSpeed(ptPageHost);
+        }
         else
         {
             var ptPageHost = Root.TranslatePoint(root, PageHost);
@@ -3527,12 +3578,25 @@ public partial class MainWindow : Window
 #endif
     }
 
+    /// <summary>文件夹卡片边缘视为拖出带（卡片常几乎铺满屏宽，左右几乎没有外面）</summary>
+    private const double FolderDragOutEdgePx = 24.0;
+
+    /// <summary>指针是否仍在文件夹卡片「核心区」（不含边缘拖出带）</summary>
+    private bool IsInFolderCardCore(System.Windows.Point ptInCard)
+    {
+        if (FolderCard.ActualWidth <= 0 || FolderCard.ActualHeight <= 0) return false;
+        var edge = FolderDragOutEdgePx;
+        return ptInCard.X >= edge && ptInCard.Y >= edge
+            && ptInCard.X <= FolderCard.ActualWidth - edge
+            && ptInCard.Y <= FolderCard.ActualHeight - edge;
+    }
+
     /// <summary>从文件夹里往外拖时把卡片淡下去，让用户看清要落到的格子</summary>
     private void UpdateFolderDragOpacity(System.Windows.Point ptInCard)
     {
         if (FolderOverlay.Visibility != Visibility.Visible) return;
-        var inside = ptInCard.X >= 0 && ptInCard.Y >= 0
-            && ptInCard.X <= FolderCard.ActualWidth && ptInCard.Y <= FolderCard.ActualHeight;
+        // 与 HandleFolderMemberDrop 同源：边缘带也算"外面"，提前淡出提示可拖出
+        var inside = IsInFolderCardCore(ptInCard);
         var target = inside ? 1.0 : 0.28;
         if (Math.Abs(FolderOverlay.Opacity - target) < 0.02) return;
         FolderOverlay.BeginAnimation(OpacityProperty, null);
@@ -3596,7 +3660,9 @@ public partial class MainWindow : Window
             _dragPageChanged = true;
             ClearHoverVisual();
             SetEdgeHint(0, 0);
-            GoToPage(target, animate: true);
+            // 拖拽中翻页用瞬间落位：动画中页变换未归零会导致槽位命中偏格
+            GoToPage(target, animate: false);
+            SnapPageOffsetForHitTest();
             return;
         }
         _edgeArmed = false;
@@ -3604,7 +3670,8 @@ public partial class MainWindow : Window
         ClearHoverVisual();
         SetEdgeHint(0, 0);
         LogLaunch($"[拖拽] 边缘停留 {dwell:F0}ms → 第 {target + 1}/{_pageCount} 页");
-        GoToPage(target, animate: true);
+        GoToPage(target, animate: false);
+        SnapPageOffsetForHitTest();
     }
 
     /// <summary>边缘蓄力光带：dir<0 左、>0 右、0 隐藏；progress 0~1 驱动亮度与长度</summary>
@@ -3656,6 +3723,12 @@ public partial class MainWindow : Window
     private void Item_MouseUp(object sender, System.Windows.Input.MouseButtonEventArgs e)
     {
         e.Handled = true;
+        if (_pressToggleSelect)
+        {
+            _pressToggleSelect = false;
+            return;
+        }
+
         var entry = _pressEntry;
         var tile = _pressTile;
         var wasDragging = _dragging;
@@ -3739,6 +3812,7 @@ public partial class MainWindow : Window
         _pressTile = null;
         _memberDropIndex = -1;
         HideGhost(tile);
+        _dragSelection = null;
         ClearReflow(immediate: true);
         ClearMemberReflow();
         ClearHoverVisual();
@@ -3758,6 +3832,8 @@ public partial class MainWindow : Window
     private void BeginItemDrag(System.Windows.Point startPos)
     {
         HideTileMenu();
+        // 边缘翻页动画若未完全归零，页 TranslateTransform 残留会让槽位命中整格偏移
+        SnapPageOffsetForHitTest();
         _dragging = true;
         _dragSpeed = 0;
         _lastDragAt = DateTime.MinValue;
@@ -3766,6 +3842,8 @@ public partial class MainWindow : Window
         // Root（窗口根 Grid）永远可见，不会因翻页/重排失去捕获。
         _captureOnRoot = Mouse.Capture(Root, System.Windows.Input.CaptureMode.Element);
         _dragFromFolder = _pressInFolderCard;
+        if (_dragFromFolder)
+            ShowToast(Loc.T("Main.Toast.DragOutHint"), 1800);
         _dragPageChanged = false;
         _edgeArmed = true;
         _hoverTile = null;
@@ -3776,6 +3854,23 @@ public partial class MainWindow : Window
         _memberDropIndex = -1;
         _pulseTimer?.Stop();
         _pulseTile = null;
+
+        // 多选整组拖：仅一层网格、非文件夹视图；拖的是已选中项且选中数>1
+        _dragSelection = null;
+        if (!_dragFromFolder
+            && FolderOverlay.Visibility != Visibility.Visible
+            && _pressEntry is { } press
+            && _selected.Count > 1
+            && _selected.Contains(press))
+        {
+            _dragSelection = OrderedSelection();
+            if (_dragSelection.Count <= 1) _dragSelection = null;
+        }
+        else if (_pressEntry is { } solo && !_selected.Contains(solo))
+        {
+            // 拖未选中项 → 清空多选，走单拖
+            ClearSelection();
+        }
 
         if (_pressTile is not null)
         {
@@ -3789,6 +3884,18 @@ public partial class MainWindow : Window
             _pressTile.BeginAnimation(OpacityProperty, null);
             _pressTile.Opacity = 0;
         }
+        // 多选：其余选中项原位半透明，提示会被一起带走
+        if (_dragSelection is { Count: > 1 } group && _pressEntry is { } primary)
+        {
+            foreach (var e in group)
+            {
+                if (ReferenceEquals(e, primary)) continue;
+                var t = GetTileFor(e);
+                if (t is null) continue;
+                t.BeginAnimation(OpacityProperty, null);
+                t.Opacity = 0.28;
+            }
+        }
         if (_pressEntry is { } entry)
         {
             // BUG-084：幽灵复用图块视觉 —— 应用显示原图标，文件夹显示毛玻璃 + 九宫格预览，
@@ -3800,7 +3907,16 @@ public partial class MainWindow : Window
         GhostScale.BeginAnimation(ScaleTransform.ScaleXProperty, null);
         GhostScale.BeginAnimation(ScaleTransform.ScaleYProperty, null);
         GhostScale.ScaleX = GhostScale.ScaleY = 1;
-        StartHoverTick();   // v2.2.0：40ms 心跳（换格滞回 + 静止补判）随拖拽起停
+        if (_dragSelection is { Count: > 1 } sel)
+        {
+            GhostCountText.Text = $"×{sel.Count}";
+            GhostCountBadge.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            GhostCountBadge.Visibility = Visibility.Collapsed;
+            StartHoverTick();   // 多选整组拖不做合并驻留心跳
+        }
         DragLayer.Visibility = Visibility.Visible;
         // V11-02（FR-62/63）：拖拽期幽灵每帧都在平移 —— 挂位图缓存，只光栅化一次
         ApplyDegraded(Ghost);
@@ -3898,13 +4014,20 @@ public partial class MainWindow : Window
         // v2.2.1（规则 5）：中心带 = 合并意图，幽灵往目标图标中心靠 45%，缩到 0.55 后正好
         // "叠在目标上方偏中"（紧凑叠加）。每帧直接算偏移、不用动画：拖动中网格是冻结的，
         // 吸附点固定，不会有"追不上"的滞后，也不会在进出中心带时弹一下。
-        if (_hoverCenterRoot is { } c && _hoverTile is not null && _hoverZone == DropZone.Center)
+        // 多选整组拖不做合并吸附。
+        if (_dragSelection is not { Count: > 1 }
+            && _hoverCenterRoot is { } c && _hoverTile is not null && _hoverZone == DropZone.Center)
         {
             cx += (c.X - cx) * GhostPullRatio;
             cy += (c.Y - cy) * GhostPullRatio;
         }
         GhostMove.X = cx - half;
         GhostMove.Y = cy - half;
+        if (GhostCountBadge.Visibility == Visibility.Visible)
+        {
+            GhostCountMove.X = cx + half - 10;
+            GhostCountMove.Y = cy - half - 6;
+        }
     }
 
     /// <summary>图块里图标图片的中心（Root 坐标）。幽灵叠加/蓄力框都按这个点对准，
@@ -3922,6 +4045,7 @@ public partial class MainWindow : Window
     private void HideGhost(FrameworkElement? tile)
     {
         DragLayer.Visibility = Visibility.Collapsed;
+        GhostCountBadge.Visibility = Visibility.Collapsed;
         // v2.2.0：拖拽收尾 —— 心跳/候选/幽灵遮挡度一并复位，别带到下一次拖拽
         _hoverTickTimer?.Stop();
         _hoverTickTimer = null;
@@ -3945,6 +4069,17 @@ public partial class MainWindow : Window
             // 与 BeginItemDrag 对称：动画可能还压着 Opacity（文件夹成员淡入），先摘掉再还原
             tile.BeginAnimation(OpacityProperty, null);
             tile.Opacity = 1;
+        }
+        // 多选其余项透明度在落库重建前先复位（重建也会刷新，这里防 AbortDrag 残留）
+        if (_dragSelection is { Count: > 1 } group)
+        {
+            foreach (var e in group)
+            {
+                var t = GetTileFor(e);
+                if (t is null) continue;
+                t.BeginAnimation(OpacityProperty, null);
+                t.Opacity = 1;
+            }
         }
     }
 
@@ -3980,11 +4115,55 @@ public partial class MainWindow : Window
     /// <summary>文件夹目标的中心带放大倍数（v2.1.8 / BUG-123：热区对齐"看起来能放进去"的范围）</summary>
     private const double FolderZoneScale = 1.4;
 
+    /// <summary>应用目标中心带放大倍数（v2.9.2：略放宽，减少"叠在图标上却判成侧带/只换位"）</summary>
+    private const double AppZoneScale = 1.15;
+
     /// <summary>
-    /// 图块所在格位的左上角（PageHost 坐标）。**不能用 TranslatePoint** —— 它会把图块的
+    /// 当前页网格左上角（PageHost 坐标）。必须取「装载 _currentPage 的那一槽」的真实变换后位置 ——
+    /// 翻页槽带 TranslateTransform；ActivePage 回退到 PageA 时可能指错页。
+    /// </summary>
+    private System.Windows.Point GridOriginInPageHost()
+    {
+        ItemsControl? page = null;
+        if (_slicesReady)
+        {
+            for (var i = 0; i < _slices.Length; i++)
+            {
+                if (_slicePage[i] == _currentPage) { page = _slices[i]; break; }
+            }
+        }
+        page ??= ActivePage;
+        if (page is { IsVisible: true, ActualWidth: > 0 })
+        {
+            try { return page.TranslatePoint(new System.Windows.Point(0, 0), PageHost); }
+            catch { /* 未接入可视树 */ }
+        }
+        var blockW = double.IsNaN(GridBlockW) || GridBlockW <= 0 ? _cols * CellW : GridBlockW;
+        var blockH = double.IsNaN(GridBlockH) || GridBlockH <= 0 ? _rows * CellH : GridBlockH;
+        return new System.Windows.Point(
+            (PageHost.ActualWidth - blockW) / 2,
+            (PageHost.ActualHeight - blockH) / 2);
+    }
+
+    /// <summary>拖拽开始时若页偏移已接近整数，钉死变换，避免命中坐标差半格/一格。</summary>
+    private void SnapPageOffsetForHitTest()
+    {
+        if (!_slicesReady) return;
+        if (Math.Abs(_pageOffset - _currentPage) >= 0.02
+            || Math.Abs(_offsetTarget - _currentPage) >= 0.02) return;
+        _pageOffset = _currentPage;
+        _offsetTarget = _currentPage;
+        for (var i = 0; i < _slices.Length; i++)
+        {
+            if (_slicePage[i] == _currentPage) _sliceTx[i].X = 0;
+        }
+    }
+
+    /// <summary>
+    /// 图块所在格位的左上角（PageHost 坐标）。**不能用图块 TranslatePoint** —— 它会把图块的
     /// RenderTransform（让位 / 互换预览的 Shift、hover 的 Scale）算进去，图块被推开一格后
     /// 同一指针会被判成另一个分区，松手时位移归零又变回来（R6 就是守着这一点）。
-    /// 槽位坐标只依赖数据（_slots + 网格尺寸），与动画彻底解耦。
+    /// 页级翻页位移则必须计入（见 <see cref="GridOriginInPageHost"/>）。
     /// </summary>
     private System.Windows.Point SlotOriginOf(FrameworkElement tile)
     {
@@ -3994,43 +4173,47 @@ public partial class MainWindow : Window
         if (abs >= 0 && _cols > 0 && _rows > 0 && abs / pageSize == _currentPage)
         {
             var idx = abs - _currentPage * pageSize;
-            var blockW = double.IsNaN(GridBlockW) || GridBlockW <= 0 ? _cols * CellW : GridBlockW;
-            var blockH = double.IsNaN(GridBlockH) || GridBlockH <= 0 ? _rows * CellH : GridBlockH;
-            var ox = (PageHost.ActualWidth - blockW) / 2;
-            var oy = (PageHost.ActualHeight - blockH) / 2;
-            return new System.Windows.Point(ox + (idx % _cols) * CellW, oy + (idx / _cols) * CellH);
+            var origin = GridOriginInPageHost();
+            return new System.Windows.Point(
+                origin.X + (idx % _cols) * CellW,
+                origin.Y + (idx / _cols) * CellH);
         }
         return tile.TranslatePoint(new System.Windows.Point(0, 0), PageHost);
     }
 
     private DropZone ZoneOf(FrameworkElement tile, System.Windows.Point ptPageHost)
     {
+        var hit = EntryOf(tile.DataContext);
+        var origin = SlotOriginOf(tile);
+
+        // v2.9.2：文件夹按整格判定（含格间隙），命中即 Center=放入。
+        // 必须在 Outside 之前：原点稍偏时旧逻辑先 Outside，随后仍带回文件夹，
+        // DropIntoGrid 把 Outside 当侧带 →「插到文件夹左侧」。
+        if (hit is { Kind: "folder" })
+        {
+            var cw = Math.Max(1, CellW);
+            var ch = Math.Max(1, CellH);
+            var pad = Math.Max(8, Math.Min(cw, ch) * 0.12);
+            var fx = ptPageHost.X - origin.X;
+            var fy = ptPageHost.Y - origin.Y;
+            if (fx < -pad || fy < -pad || fx > cw + pad || fy > ch + pad)
+                return DropZone.Outside;
+            return DropZone.Center;
+        }
+
         var w = tile.ActualWidth;
         var h = tile.ActualHeight;
         if (w <= 0 || h <= 0) return DropZone.Center;
-        // 分区一律按**槽位坐标**算（SlotOriginOf），不量图块当前位置：
-        // TranslatePoint 会把图块自身的 RenderTransform（让位/预览的 Shift）算进去，
-        // 让位一格后同一指针会被判成另一个分区（R6 守着这一点）。
-        var origin = SlotOriginOf(tile);
-        // 图块在格内居中：格位原点补上留白的一半，分区边界才落在图块真实左右边上
+        // 分区一律按槽位坐标算（SlotOriginOf），不量图块当前位置。
         if (CellW > w) origin.X += (CellW - w) / 2;
         if (CellH > h) origin.Y += (CellH - h) / 2;
         var lx = ptPageHost.X - origin.X;
         var ly = ptPageHost.Y - origin.Y;
-        // 已经挪出图块本体（格间隙）：既不是"放到它上面"，也不是插到它左右
         if (lx < -2 || ly < -2 || lx > w + 2 || ly > h + 2) return DropZone.Outside;
 
-        // v2.1.2：中心带 = 图标矩形在竖直方向的投影（宽度 = IconSize，与标签行同宽居中）。
-        // 边界就是图标的左右边：看得见、猜得到，不用记"48%"这种不可见的阈值。
         var icon = IconSize > 0 && IconSize < w ? IconSize : w;
         var cx = w / 2;
-        var half = icon / 2;
-        // v2.1.8（BUG-123）：文件夹的中心带放大到 1.4 倍（对齐 Launchpad 的吸附圈）——
-        // 文件夹在图块里只占图标那么大一块，用户"把应用拖到文件夹上"经常落在它左右两侧，
-        // 被判成"插到它旁边"：既等不到微开，松手也是换位（"极易触发换位而非放入"）。
-        // 放大后这段区域仍按插入顺延落库（未驻留时 Left 与 Center 的结果本来就一样），不改变语义。
-        if (EntryOf(tile.DataContext) is { Kind: "folder" })
-            half = Math.Min(w / 2, half * FolderZoneScale);
+        var half = Math.Min(w / 2, icon / 2 * AppZoneScale);
         if (lx >= cx - half && lx <= cx + half) return DropZone.Center;
         return lx < cx ? DropZone.Left : DropZone.Right;
     }
@@ -4128,7 +4311,8 @@ public partial class MainWindow : Window
     }
 
     /// <summary>同一枚目标上换了分区（中心带 ↔ 左右带）：
-    /// 滑到左右带 = 意图改成"插到它旁边"，驻留/圈/微开全部取消；滑回中心带则重新起计时。</summary>
+    /// 应用：滑到左右带 = 意图改成"插到它旁边"，驻留/合并预览取消。
+    /// 文件夹：格内恒为 Center（见 ZoneOf），此分支基本只对应用生效。</summary>
     private void UpdateHoverZone(DropZone zone)
     {
         var wasCenter = _hoverZone == DropZone.Center;
@@ -4136,6 +4320,13 @@ public partial class MainWindow : Window
         if (zone != DropZone.Center)
         {
             RefreshGhostLook();   // 中心带 → 侧带：幽灵从 0.55 叠加回到 1.0 跟手
+            var hoverEntry = _hoverTile is null ? null : EntryOf(_hoverTile.DataContext);
+            // 防守：若仍落在文件夹上（旧路径/外部调用），侧带不拆微开与放入计时
+            if (hoverEntry?.Kind == "folder")
+            {
+                _mergeTimer?.Stop();
+                return;
+            }
             _dwellEntry = null;
             _mergeTimer?.Stop();
             _folderPeekTimer?.Stop();
@@ -4250,10 +4441,13 @@ public partial class MainWindow : Window
         // v2.2.2（方案 v1.2 / 规则 2、规则 7）：**充能 = 目标自己的慢放大**，不画任何描边。
         // 中心带（合并/放入意图）= 1.0 → 1.06 在整段驻留里渐进；侧带（插到旁边）= 立刻 1.03 小反馈。
         // 旧版的白色蓄力圈（MergeRing）已按用户要求整体删除。
-        if (!_wiggleMode)
+        // v2.9.2：整理模式（wiggle）也要跑充能——否则用户长按进整理后再拖，看起来完全没反应。
+        if (_hoverZone == DropZone.Center)
+            ChargeTile(tile, tEntry.Kind == "folder" ? FolderPeekMs : MergePreviewDelayMs);
+        else
         {
-            if (_hoverZone == DropZone.Center) ChargeTile(tile, tEntry.Kind == "folder" ? FolderPeekMs : MergePreviewDelayMs);
-            else { StopCharge(); AnimateScale(tile, SideBandFeedbackScale, DesignTokens.MotionFast); }
+            StopCharge();
+            if (!_wiggleMode) AnimateScale(tile, SideBandFeedbackScale, DesignTokens.MotionFast);
         }
 
         // 换到非文件夹目标：上一个是文件夹的话要把"掀开"收回去（同格内移动不触发，防闪）
@@ -4264,9 +4458,10 @@ public partial class MainWindow : Window
         if (dragged.Kind == "folder") return;
 
         // 拖的是应用，落点是文件夹：停 300ms 微开（松手即放入），停 600ms 自动展开二层。
+        // v2.9.2：整理模式下同样允许放入已有文件夹（对齐 macOS Launchpad）。
         if (tEntry.Kind == "folder")
         {
-            if (_wiggleMode || _openFolder is not null) { StopCharge(); return; }
+            if (_openFolder is not null) { StopCharge(); return; }
             _dwellEntry = tEntry;
             StartFolderPeekTimer(tile, tEntry);
             StartFolderSpringTimer(tile, tEntry);
@@ -4274,7 +4469,7 @@ public partial class MainWindow : Window
         }
 
         // 应用落应用：驻留 600ms 充能满 → 演出合并预览（没看到预览就不会合并）
-        if (_wiggleMode) return;
+        // v2.9.2：整理模式也允许合并（此前 if (_wiggleMode) return 导致长按后再拖永远建不成文件夹）
         _dwellEntry = tEntry;
         StartMergePreviewTimer(tile, tEntry);
     }
@@ -4349,7 +4544,8 @@ public partial class MainWindow : Window
     private const double GhostMergeOpacity = 0.85;
 
     /// <summary>幽灵向目标图标中心靠拢的比例（0 = 完全跟手，1 = 吸附到图标中心）</summary>
-    private const double GhostPullRatio = 0.45;
+    // v2.9.2：0.45→0.25 —— 拉太狠时幽灵叠在目标上、指针却还在左邻格，用户以为"对准了"其实没命中
+    private const double GhostPullRatio = 0.25;
 
     /// <summary>
     /// v2.2.1（规则 7）：锁定后被拖图标"缩进那个格子"—— 缩到 0.14 并淡到 0，
@@ -4373,6 +4569,8 @@ public partial class MainWindow : Window
 
     private void StartMergePreviewTimer(FrameworkElement tile, AppEntry target)
     {
+        // v2.9.2：一进入合并驻留就给可见提示（充能缩放仍偏弱时用户也能知道在等什么）
+        ShowToast(Loc.T("Main.Toast.MergeHint"), 1600);
         var t = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(MergePreviewDelayMs) };
         _mergeTimer = t;
         t.Tick += (_, _) =>
@@ -4441,7 +4639,7 @@ public partial class MainWindow : Window
     /// </summary>
     private void ChargeTile(FrameworkElement tile, int dwellMs)
     {
-        if (_wiggleMode) return;
+        // v2.9.2：整理模式也充能（缩放与抖动旋转不在同一轴，可并存）
         _chargeTile = tile;
         var v = VisualOf(tile);
 
@@ -4480,15 +4678,15 @@ public partial class MainWindow : Window
         var tile = _chargeTile;
         _chargeTile = null;
         if (tile is null) return;
-        if (_wiggleMode) return;
+        // v2.9.2：整理模式也要把充能缩回，否则目标会卡在 1.12
         AnimateScale(tile, to, DesignTokens.MotionFast);
     }
 
     /// <summary>立刻反馈档（充能头 120ms 到这里）</summary>
-    private const double DwellChargeKick = 1.02;
+    private const double DwellChargeKick = 1.04;
 
-    /// <summary>充能满档 = 普通 hover 的 1.06（方案规则 2：目标微放大至 1.06）</summary>
-    private const double DwellChargeScale = 1.06;
+    /// <summary>充能满档（v2.9.2：1.06→1.12，原先 6% 太弱，用户反馈"停 0.6s 完全没反应"）</summary>
+    private const double DwellChargeScale = 1.12;
 
     /// <summary>侧带（插到旁边）的即时反馈档：比 hover 小一点，避免和"要合并"混淆</summary>
     private const double SideBandFeedbackScale = 1.03;
@@ -4663,13 +4861,9 @@ public partial class MainWindow : Window
         var pageSize = Math.Max(1, _cols * _rows);
         if (_cols <= 0 || _rows <= 0) return _currentPage * pageSize;
 
-        var blockW = double.IsNaN(GridBlockW) || GridBlockW <= 0 ? _cols * CellW : GridBlockW;
-        var blockH = double.IsNaN(GridBlockH) || GridBlockH <= 0 ? _rows * CellH : GridBlockH;
-        var originX = (PageHost.ActualWidth - blockW) / 2;
-        var originY = (PageHost.ActualHeight - blockH) / 2;
-
-        var col = (int)Math.Round((ptPageHost.X - originX - CellW / 2) / Math.Max(1, CellW), MidpointRounding.AwayFromZero);
-        var row = (int)Math.Round((ptPageHost.Y - originY - CellH / 2) / Math.Max(1, CellH), MidpointRounding.AwayFromZero);
+        var origin = GridOriginInPageHost();
+        var col = (int)Math.Round((ptPageHost.X - origin.X - CellW / 2) / Math.Max(1, CellW), MidpointRounding.AwayFromZero);
+        var row = (int)Math.Round((ptPageHost.Y - origin.Y - CellH / 2) / Math.Max(1, CellH), MidpointRounding.AwayFromZero);
         col = Math.Clamp(col, 0, _cols - 1);
         row = Math.Clamp(row, 0, _rows - 1);
         return _currentPage * pageSize + row * _cols + col;
@@ -4984,6 +5178,13 @@ public partial class MainWindow : Window
     {
         var dropPt = e.GetPosition(PageHost);
 
+        // 多选整组：按相对顺序连续插入，禁用合并 / 入夹
+        if (_dragSelection is { Count: > 1 } group)
+        {
+            DropSelectionIntoGrid(dropPt, group, crossedPage);
+            return;
+        }
+
         // I-5 状态机 ①：合并预览已演出 → 松手即建文件夹
         if (mergeTarget is not null && !ReferenceEquals(mergeTarget, entry)
             && _slots.IndexOf(mergeTarget) >= 0)
@@ -5008,19 +5209,25 @@ public partial class MainWindow : Window
         //   未命中（格间隙/空白格）→ 同上，放到最近格位
         // 组合动作（合并成文件夹 / 放进文件夹）必须"看到预览或掀开"才生效，见上面的状态机。
         var (dropTarget, dropZone, dropTile) = ResolveDropTargetEx(dropPt, entry, tile);
+
+        // v2.9.2 硬约束：应用 → 文件夹 = 并入，绝不 PlaceEntryBeside。
+        // 日志里反复出现「插到 '未命名文件夹' 的左侧」就是 Outside/Left 分区把放入打成换位。
+        if (entry.Kind != "folder")
+        {
+            var folderHit = ResolveFolderDropTarget(dropPt, entry, tile, dropTarget, peekTarget);
+            if (folderHit is not null)
+            {
+                LogLaunch($"[拖拽] '{entry.Name}' 命中文件夹 '{folderHit.Name}'（zone={dropZone}）→ 并入");
+                AddToFolder(folderHit, entry);
+                return;
+            }
+        }
+
         if (dropTarget is not null && !ReferenceEquals(dropTarget, entry))
         {
-            if (dropZone == DropZone.Center)
+            if (dropZone == DropZone.Center || dropZone == DropZone.Outside)
             {
-                // 文件夹已经掀开了 → 松手 = 放进去
-                if (entry.Kind != "folder" && dropTarget.Kind == "folder"
-                    && ReferenceEquals(peekTarget, dropTarget))
-                {
-                    AddToFolder(dropTarget, entry);
-                    return;
-                }
-                // 中心带与空白落点走**同一条**落库路径（SlotIndexAt = 预览用的几何格位），
-                // 这样"拖动中演的顺序"与"松手后的顺序"由同一个函数决定，不可能再分叉。
+                // Outside 也按插入格位处理，避免再退化成「插到左侧」
                 CommitInsertAtSlot(entry, dropPt, crossedPage);
                 return;
             }
@@ -5030,6 +5237,89 @@ public partial class MainWindow : Window
 
         // 空白处：放到最近的格位（后续条目顺延）
         CommitInsertAtSlot(entry, dropPt, crossedPage);
+    }
+
+    /// <summary>松手时解析「要并入的文件夹」：直接命中 / 微开残留 / 当前格 / 左右邻格。</summary>
+    private AppEntry? ResolveFolderDropTarget(
+        System.Windows.Point dropPt,
+        AppEntry dragged,
+        FrameworkElement? excludeTile,
+        AppEntry? dropTarget,
+        AppEntry? peekTarget)
+    {
+        if (dropTarget is { Kind: "folder" } && _slots.IndexOf(dropTarget) >= 0)
+            return dropTarget;
+        if (peekTarget is { Kind: "folder" } && _slots.IndexOf(peekTarget) >= 0
+            && IsDropStillOnPeekFolder(dropPt, dragged, excludeTile, peekTarget))
+            return peekTarget;
+
+        var slot = SlotIndexAt(dropPt);
+        if (slot >= 0 && slot < _slots.Count)
+        {
+            var at = _slots[slot];
+            if (at.Kind == "folder" && !ReferenceEquals(at, dragged)) return at;
+
+            // 热区仍偏一格时：左右邻格若是文件夹也收
+            foreach (var delta in new[] { -1, 1 })
+            {
+                var n = slot + delta;
+                if (n < 0 || n >= _slots.Count) continue;
+                if (n / Math.Max(1, _cols * _rows) != slot / Math.Max(1, _cols * _rows)) continue;
+                var nb = _slots[n];
+                if (nb.Kind == "folder" && !ReferenceEquals(nb, dragged))
+                {
+                    LogLaunch($"[拖拽] 格位 {slot} 邻格 {n} 是文件夹 '{nb.Name}'（偏格容错）");
+                    return nb;
+                }
+            }
+        }
+        return null;
+    }
+
+    /// <summary>松手时指针是否仍对着已微开的文件夹（任意分区 / 该格间隙均算）。</summary>
+    private bool IsDropStillOnPeekFolder(
+        System.Windows.Point dropPt, AppEntry dragged, FrameworkElement? excludeTile, AppEntry peekFolder)
+    {
+        var (dropTarget, _, _) = ResolveDropTargetEx(dropPt, dragged, excludeTile);
+        if (ReferenceEquals(dropTarget, peekFolder)) return true;
+        var slot = SlotIndexAt(dropPt);
+        if (slot >= 0 && slot < _slots.Count && ReferenceEquals(_slots[slot], peekFolder)) return true;
+        // 偏一格容错
+        foreach (var delta in new[] { -1, 1 })
+        {
+            var n = slot + delta;
+            if (n >= 0 && n < _slots.Count && ReferenceEquals(_slots[n], peekFolder)) return true;
+        }
+        return false;
+    }
+
+    /// <summary>多选整组落到一层网格：抽出后按原相对顺序在落点连续插入。</summary>
+    private void DropSelectionIntoGrid(System.Windows.Point dropPt, List<AppEntry> ordered, bool crossedPage)
+    {
+        var dest = SlotIndexAt(dropPt);
+        if (dest < 0) dest = Math.Max(0, _slots.Count);
+
+        var pageSize = Math.Max(1, _cols * _rows);
+        var reflowFrom = SnapshotPageOrder();
+        var before = DeckSignature();
+        _slots = MultiSelectLayout.MoveBlock(
+            _slots,
+            ordered,
+            dest,
+            pageSize,
+            CreateHole,
+            static e => e.Kind == "hole");
+
+        while (_slots.Count > 0 && _slots[^1].Kind == "hole")
+            _slots.RemoveAt(_slots.Count - 1);
+
+        SaveFoldersFromGrid();
+        ClearSelection();
+        _dragSelection = null;
+        RefreshAfterStructureChange();
+        AnimateReflowFrom(reflowFrom);
+        LogLaunch($"[多选] 整组 {ordered.Count} 项插入格位 {dest}"
+            + $"{(crossedPage ? "（拖拽中翻页）" : "")}：{before} → {DeckSignature()}");
     }
 
     /// <summary>指针是否落在图块右半（中心带内再分左右：决定"插到目标前还是后"）</summary>
@@ -5082,6 +5372,13 @@ public partial class MainWindow : Window
     /// <summary>左右窄带插入 + 补位动效（插到目标前/后，其余条目顺移一格）</summary>
     private void PlaceEntryBesideAnimated(AppEntry entry, AppEntry target, bool after)
     {
+        // 应用绝不「插到文件夹旁边」——那是拖入失败的主诉
+        if (entry.Kind != "folder" && target.Kind == "folder")
+        {
+            LogLaunch($"[拖拽] 拦截 PlaceEntryBeside → 改并入 '{target.Name}'");
+            AddToFolder(target, entry);
+            return;
+        }
         var reflowFrom = SnapshotPageOrder();
         if (!PlaceEntryBeside(entry, target, after)) return;
         RefreshAfterStructureChange();
@@ -5139,6 +5436,8 @@ public partial class MainWindow : Window
             t = null;
         if (t is not null && tileFirst is not null)
         {
+            // 文件夹：分区强制 Center，避免 Outside/Left 落入 PlaceEntryBeside
+            if (t.Kind == "folder") return (t, DropZone.Center, tileFirst);
             var zone0 = ZoneOf(tileFirst, dropPt);
             if (zone0 != DropZone.Outside) return (t, zone0, tileFirst);
         }
@@ -5148,6 +5447,7 @@ public partial class MainWindow : Window
         if (ReferenceEquals(t, dragged) || t?.Kind == "hole") t = null;
         if (t is not null)
         {
+            if (t.Kind == "folder") return (t, DropZone.Center, target);
             var zone = target is null ? DropZone.Center : ZoneOf(target, dropPt);
             return (t, zone, target);
         }
@@ -5222,10 +5522,9 @@ public partial class MainWindow : Window
     {
         var blockW = double.IsNaN(GridBlockW) || GridBlockW <= 0 ? _cols * CellW : GridBlockW;
         var blockH = double.IsNaN(GridBlockH) || GridBlockH <= 0 ? _rows * CellH : GridBlockH;
-        var originX = (PageHost.ActualWidth - blockW) / 2;
-        var originY = (PageHost.ActualHeight - blockH) / 2;
-        return ptPageHost.X < originX || ptPageHost.X > originX + blockW
-            || ptPageHost.Y < originY || ptPageHost.Y > originY + blockH;
+        var origin = GridOriginInPageHost();
+        return ptPageHost.X < origin.X || ptPageHost.X > origin.X + blockW
+            || ptPageHost.Y < origin.Y || ptPageHost.Y > origin.Y + blockH;
     }
 
     /// <summary>指定页已放置的条目数（不含空位）</summary>
@@ -5362,19 +5661,31 @@ public partial class MainWindow : Window
     /// <summary>文件夹成员松手：卡片内拖到另一成员上 = 文件夹内排序；卡片外 = 移出到落点格位</summary>
     private void HandleFolderMemberDrop(System.Windows.Input.MouseButtonEventArgs e, AppEntry entry)
     {
-        if (_openFolder is not { } folder || folder.Members is null) return;
+        // v2.9.2：若展开态在拖拽途中被关掉，仍按"含该成员的文件夹"落库，避免静默 return 把拖出吞掉
+        var folder = _openFolder;
+        if (folder?.Members is null || !folder.Members.Contains(entry))
+        {
+            folder = _slots.FirstOrDefault(x =>
+                x.Kind == "folder" && x.Members is { Count: > 0 } && x.Members.Contains(entry));
+        }
+        if (folder?.Members is null)
+        {
+            LogLaunch($"[文件夹] 拖出失败：找不到 '{entry.Name}' 所属文件夹");
+            ShowToast(Loc.T("Main.Toast.DragOutFail"), 2000);
+            return;
+        }
 
-        if (FolderCard.ActualWidth > 0)
+        if (FolderOverlay.Visibility == Visibility.Visible && FolderCard.ActualWidth > 0)
         {
             var inCard = e.GetPosition(FolderCard);
-            var inside = inCard.X >= 0 && inCard.Y >= 0
-                && inCard.X <= FolderCard.ActualWidth && inCard.Y <= FolderCard.ActualHeight;
-            if (inside)
+            // 卡片几乎铺满屏宽时，左右几乎没有"外面"：边缘带与 UpdateFolderDragOpacity 同源当拖出
+            if (IsInFolderCardCore(inCard))
             {
                 // BUG-080：与让位预览同源（几何取格），松手落点 = 预览停下的位置
                 var memberAt = MemberIndexAt(e.GetPosition(FolderMembers));
                 if (memberAt >= 0) ReorderMemberTo(folder, entry, memberAt);
-                return; // 卡片内其它位置：吸附回，不变
+                else ShowToast(Loc.T("Main.Toast.DragOutHint"), 1800);
+                return; // 卡片核心区其它位置：吸附回，不变
             }
         }
 
@@ -5590,6 +5901,8 @@ public partial class MainWindow : Window
     private void HideEntry(AppEntry entry)
     {
         if (entry.Kind == "hole") return; // 空位没有可删的内容
+
+        if (_selected.Remove(entry)) entry.IsSelected = false;
 
         if (entry.Kind == "folder")
         {
@@ -5889,6 +6202,7 @@ public partial class MainWindow : Window
     private void ExitSearch()
     {
         if (!_searchMode) return;
+        ClearSelection();
         _searchDebounce?.Stop();
         _searchMode = false;
         _filtered = new List<AppEntry>();
@@ -6090,7 +6404,8 @@ public partial class MainWindow : Window
     private void EnterWiggle()
     {
         if (_wiggleMode) return;
-        CloseFolder();
+        // v2.9.2：拖成员过程中不要关文件夹（捕获/视觉树会跟着塌），否则拖出必失败
+        if (!_dragging) CloseFolder();
         _wiggleMode = true;
         WiggleBadgeVisibility = Visibility.Visible;
         ApplyWiggle();
@@ -6100,10 +6415,69 @@ public partial class MainWindow : Window
     private void ExitWiggle()
     {
         if (!_wiggleMode) return;
+        ClearSelection();
         _wiggleMode = false;
         WiggleBadgeVisibility = Visibility.Collapsed;
         ClearWiggle();
         LogLaunch("[wiggle] 退出整理模式");
+    }
+
+    // ---------------- 整理模式多选 ----------------
+
+    private void ToggleSelection(AppEntry entry)
+    {
+        if (entry.Kind == "hole") return;
+        if (_selected.Contains(entry))
+        {
+            _selected.Remove(entry);
+            entry.IsSelected = false;
+        }
+        else
+        {
+            _selected.Add(entry);
+            entry.IsSelected = true;
+            if (!_multiSelectHintShown && _selected.Count >= 2)
+            {
+                _multiSelectHintShown = true;
+                ShowToast(Loc.T("Main.Toast.MultiSelectHint"), 2200);
+            }
+        }
+        LogLaunch($"[多选] {(entry.IsSelected ? "选中" : "取消")} '{entry.Name}' → {_selected.Count} 项");
+    }
+
+    private void SelectCurrentPage()
+    {
+        var slice = PageSlice(_currentPage).Where(x => x.Kind != "hole").ToList();
+        foreach (var e in slice)
+        {
+            if (_selected.Add(e)) e.IsSelected = true;
+        }
+        if (slice.Count >= 2 && !_multiSelectHintShown)
+        {
+            _multiSelectHintShown = true;
+            ShowToast(Loc.T("Main.Toast.MultiSelectHint"), 2200);
+        }
+        LogLaunch($"[多选] Ctrl+A 当前页 → {_selected.Count} 项");
+    }
+
+    private void ClearSelection()
+    {
+        if (_selected.Count == 0) return;
+        foreach (var e in _selected) e.IsSelected = false;
+        _selected.Clear();
+        _dragSelection = null;
+    }
+
+    /// <summary>按 _slots 顺序取出当前选中项（排除 hole / 不在格位的）</summary>
+    private List<AppEntry> OrderedSelection()
+    {
+        if (_selected.Count == 0) return new List<AppEntry>();
+        return _slots.Where(s => s.Kind != "hole" && _selected.Contains(s)).ToList();
+    }
+
+    private void WiggleMenu_Click(object sender, RoutedEventArgs e)
+    {
+        EnterWiggle(); // FR-20：右键菜单"整理"
     }
 
     private void RescanBtn_Click(object sender, RoutedEventArgs e)

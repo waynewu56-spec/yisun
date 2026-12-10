@@ -260,6 +260,15 @@
                         </StackPanel>
                     </Grid>
 
+                    <!-- 整理模式多选描边（居中叠在图标区，不挡 × 角标） -->
+                    <Border x:Name="SelectRing" Tag="select-ring" Visibility="Collapsed"
+                            Width="{Binding IconSize, RelativeSource={RelativeSource AncestorType=Window}}"
+                            Height="{Binding IconSize, RelativeSource={RelativeSource AncestorType=Window}}"
+                            CornerRadius="16" BorderBrush="#E6FFFFFF" BorderThickness="2.5"
+                            Background="#3300A4FF" IsHitTestVisible="False"
+                            HorizontalAlignment="Center" VerticalAlignment="Center"
+                            Margin="0,0,0,18" />
+
                     <!-- FR-20：wiggle 模式 × 隐藏角标（设计稿：白底 + 深色 ✕） -->
                     <Border x:Name="WiggleBadge" Tag="badge" Width="24" Height="24" CornerRadius="12"
                             Background="#FFF2F4F5" HorizontalAlignment="Right" VerticalAlignment="Top"
@@ -293,6 +302,9 @@
                 <!-- 删除后的空位：占住原格位（不补齐后续图标），但什么都不画、不参与命中 -->
                 <DataTrigger Binding="{Binding Kind}" Value="hole">
                     <Setter TargetName="TileGrid" Property="Visibility" Value="Collapsed" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding IsSelected}" Value="True">
+                    <Setter TargetName="SelectRing" Property="Visibility" Value="Visible" />
                 </DataTrigger>
                 <!-- v1.9：图标投影已移除（每个图标一个模糊特效会让翻页/拖拽掉到 30fps） -->
             </DataTemplate.Triggers>
@@ -661,6 +673,16 @@
                                       Opacity="0.45" Color="Black" />
                 </ContentControl.Effect>
             </ContentControl>
+            <!-- 多选拖拽数量角标（跟幽灵一起平移） -->
+            <Border x:Name="GhostCountBadge" Visibility="Collapsed" Width="28" Height="28"
+                    CornerRadius="14" Background="#E600A4FF" BorderBrush="#FFFFFFFF" BorderThickness="1.5"
+                    IsHitTestVisible="False">
+                <Border.RenderTransform>
+                    <TranslateTransform x:Name="GhostCountMove" />
+                </Border.RenderTransform>
+                <TextBlock x:Name="GhostCountText" Text="×2" FontSize="12" FontWeight="Bold"
+                           Foreground="White" HorizontalAlignment="Center" VerticalAlignment="Center" />
+            </Border>
 
             <!-- v2.2.1（方案 v1.1 / 规则 7）：这里原来有一个 MergePreview 浮层
                  （DragLayer 上的毛玻璃卡片 + 2×2 mini 图标 + 「未命名文件夹」标题）。
