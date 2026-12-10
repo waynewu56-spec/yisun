@@ -6,6 +6,34 @@
 
 ---
 
+## v3.0.2 — 社区贡献：整理模式多选与拖拽体验修复（2026-12-11）
+
+> 本版合并社区贡献者 **@lino6688** 的 PR#1（`fix/merge-folder-in-wiggle`，7 个 commit），把整理模式的四项交互改进带进 v3.0.1 主线。贡献者的 commit 与署名完整保留在历史里。
+
+### 社区贡献（@lino6688）/ Community contribution
+
+- **整理模式多选整组移动**：整理态下 `Ctrl+单击` 选多个、`Ctrl+A` 全选当前页，选中项显示蓝色描边；拖任一选中项整组移动，相对顺序不变。
+  *Multi-select in arrange mode (Ctrl+click / Ctrl+A); drag any selected item to move the whole group.*
+- **整理态长按合并文件夹**：整理模式下把 A 拖到 B 中心停顿约 0.6s 也能合并成文件夹（原来整理态会跳过合并）。
+  *Long-press to merge into a folder now works in arrange mode too.*
+- **从文件夹拖出成员**：打开文件夹后可直接把成员拖回主网格，拖拽过程不再因进入整理态而关闭文件夹。
+  *Drag members straight out of an open folder back to the main grid.*
+- **拖入文件夹命中修复**：把应用拖到任意页的已有文件夹上一律「放入」，不再误插到文件夹左边；覆盖跨页、边缘翻页与指针漂移到侧边带的场景。
+  *Dropping onto an existing folder always merges into it — no more insert-beside, across pages or edge flips.*
+
+### 工程与验收 / Engineering
+
+- Release 构建 `-warnaserror` 零警告；单元测试 **86/86** 通过（原 82 + 新增 4 条 `MultiSelectLayoutTests`）；多屏/自定义项/语言/布局自检全绿。
+- 中英双语字典同步补齐至 **268 条**（新增 4 条多选/拖拽提示 + 快捷键说明补多选）。
+- 合并保留 v3.0.1 全部既有修复（多屏唤起、添加图标、失效角标、整理态文件夹成员抖动、Esc 焦点恢复等）。
+
+### 升级说明 / Upgrading
+
+- 从 v3.0.1 直接升级，布局、文件夹、隐藏清单、自定义图标与配置全部保留。
+- 下载见 [Releases](https://github.com/waynewu56-spec/yisun/releases/latest)：`Yisun-Setup-v3.0.2.exe` / `Yisun-Portable-v3.0.2.zip`。
+
+---
+
 ## v3.0.1 — v3.0 正式首发（2026-12-07）
 
 > **这是 v3.0 对外第一次正式发布。** v3.0.0 只作内部版本，外部用户此前下载到的仍是 v2.9.1；本版把「多屏唤起」「自由添加图标」两套新能力，连同首发前的一轮修复与体验打磨一次性交付，从 v2.9.1 一步升级到 v3.0.1。
