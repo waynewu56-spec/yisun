@@ -32,7 +32,7 @@
          · tools/build-release.ps1 读这一行当 /DAppVersion 与 zip 名
          · .github/workflows/build.yml 同样只读这一行，并校验 exe 属性与产物名一致
          不要再手动加 <FileVersion>，两处写就容易出现 BUG-133 那种"包名 2.9.0、属性 2.9.1"。 -->
-    <Version>3.0.2</Version>
+    <Version>3.0.4</Version>
     <!-- D-02a：警告即错误，本地与 CI 同一口径（Atrium 同款）。当前 0 警告，加这条是防回归。 -->
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
   </PropertyGroup>

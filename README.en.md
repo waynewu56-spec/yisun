@@ -101,8 +101,8 @@ One-shot release build (portable zip + installer; installer needs [Inno Setup 6]
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File tools\build-release.ps1
-# → dist\Yisun-Portable-v3.0.2.zip
-# → dist\Yisun-Setup-v3.0.2.exe
+# → dist\Yisun-Portable-v3.0.4.zip
+# → dist\Yisun-Setup-v3.0.4.exe
 ```
 
 > The version number is written exactly once, in `<Version>` inside `wpf/LaunchDeck.App/LaunchDeck.App.csproj`.
@@ -155,7 +155,7 @@ Data directory: `%APPDATA%\Yisun` (`layout.json` arrangement, `folders.json` fol
 
 ## Download
 
-Grab either package from [Releases](https://github.com/waynewu56-spec/yisun/releases/latest). **The current version is v3.0.2** — community contribution: multi-select group move in arrange mode + drag-to-folder fixes (built on v3.0.1); see the [Changelog](CHANGELOG.md) for the full version history:
+Grab either package from [Releases](https://github.com/waynewu56-spec/yisun/releases/latest). **The current version is v3.0.4** — three drag regression fixes: no duplicate icon after page round-trips, reflow animation when dragging out of folders, heartbeat-driven continuous edge flipping (built on v3.0.3); see the [Changelog](CHANGELOG.md) for the full version history:
 
 | File | Notes |
 |---|---|

@@ -115,8 +115,8 @@ dotnet test tests/LaunchDeck.Tests
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File tools\build-release.ps1
-# → dist\Yisun-Portable-v3.0.2.zip
-# → dist\Yisun-Setup-v3.0.2.exe
+# → dist\Yisun-Portable-v3.0.4.zip
+# → dist\Yisun-Setup-v3.0.4.exe
 ```
 
 > 版本号只在 `wpf/LaunchDeck.App/LaunchDeck.App.csproj` 的 `<Version>` 里写一次，
@@ -167,7 +167,7 @@ powershell -ExecutionPolicy Bypass -File tools\build-release.ps1
 
 ## 下载
 
-到 [Releases](https://github.com/waynewu56-spec/yisun/releases/latest) 下载两种格式。**当前最新版本为 v3.0.2**（社区贡献：整理模式多选整组移动 + 拖拽建文件夹体验修复，基于 v3.0.1；逐版变化见 [更新日志](CHANGELOG.md)）：
+到 [Releases](https://github.com/waynewu56-spec/yisun/releases/latest) 下载两种格式。**当前最新版本为 v3.0.4**（拖拽三项回归修复：翻页重影、拖出补位动效、贴边心跳自驱连续翻页，基于 v3.0.3；逐版变化见 [更新日志](CHANGELOG.md)）：
 
 | 文件 | 说明 |
 |---|---|

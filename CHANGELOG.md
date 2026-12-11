@@ -6,6 +6,45 @@
 
 ---
 
+## v3.0.4 — 拖拽三项回归修复（2026-12-11）
+
+> 基于真人第二轮实测 4 张截图（第 3 条经产品裁定维持现状不改），修复 v3.0.3 恢复翻页动画后暴露的三项拖拽回归。已经真人验收通过并发布到 GitHub。
+
+### 修复 / Fixed
+
+- **翻页往返出现两个图标（P0）**：把"拖拽中原位隐藏"从一次性 `Opacity=0` 改为可重放状态 `DragHiddenState`；翻页三槽复用 / 结构刷新 / 抖动重播后统一由 `ApplyDragHiddenVisual()` 重新施加，任意时刻一个条目只有一个可见实例。多选整组保留 0.28 半透明提示。
+  *Drag-time source hiding is now a replayable state, so page rebuilds no longer resurrect a second icon.*
+- **从文件夹拖出缺少补位动效（P1）**：`DropMemberOutOfFolder` 补齐 `SnapshotPageOrder` + `AnimateReflowFrom`，其余成员弹簧滑入与被拖成员 130ms 快落同批启动（`_skipReflowEntry` 排除避免双动画）；解散分支同样覆盖。遮罩透明不挡网格，动效与卡片收起并行播。
+  *Dragging a member out of a folder now animates the remaining icons' reflow, symmetric with dragging in.*
+- **贴边停住不翻页（P1）**：把边缘计时从 MouseMove 驱动挪到 40ms 心跳自驱（规则 R11），抽纯逻辑状态机 `EdgeFlipState` 保证双驱动幂等；改为连续翻页（R12，冷却 150ms / 动画期间暂停计时），感应区 48→64 DIP（R13），光带进度严格 = dwell/340ms 与翻页同帧，日志补 `mouse/heartbeat` 触发源。
+  *Edge flipping is now driven by a heartbeat, so holding still at the edge flips pages automatically and continuously.*
+
+### 契约测试 / Contract tests
+
+- 新增 `DragHiddenState`（4 条）与 `EdgeFlipState`（5 条）纯逻辑契约测试；单测总数 89 → 98。
+
+---
+
+## v3.0.3 — 拖拽手感回归修复（2026-12-11）
+
+> 基于真人验收 3 张截图与 PR#1 拖拽改动的副作用定位，集中修复三项拖拽语义/手感问题。v3.0.3 为中间版本，其修复已随 v3.0.4 一并发布。
+
+### 修复 / Fixed
+
+- **幽灵图标严格跟手（P1）**：移除中心带 25% 吸附与 0.55/0.14 缩放；幽灵中心恒等于鼠标热点、尺寸恒定 1.0，只用透明度区分状态（中心带 0.85、锁定 120ms 淡出），状态反馈全部交给目标格微放大与文件夹预览。
+  *Ghost icon now follows the cursor exactly at constant size; state is conveyed by the target tile only.*
+- **拖拽边缘翻页恢复整页滑动（P1）**：`TryEdgeFlip` 两处 `animate:false` 恢复为 `animate:true`，与点击页码/键盘翻页同一套演出；命中改用实时页位移（`GridOriginInPageHost` 走 `TranslatePoint`），不再靠瞬切钉死变换；`RunFlipTest` 新增 F6 命中跟随自检。
+  *Edge-flip during drag restores the full-page slide; hit-testing follows the live page offset.*
+- **未看见反馈松手误入夹（P0）**：删除 `ResolveFolderDropTarget` 左右邻格扫描与 `IsDropStillOnPeekFolder` ±1 邻格扫描；整格兜底收窄为"图块外接框外扩 ≤12px"，普通图标间落点恒走插入顺延/换位；成功入夹记录来源分支（merge-preview / peek / tile-hit / card）。
+  *Removes the neighbor-folder scan that swallowed icons into an adjacent folder before feedback appeared.*
+
+### 工程与验收 / Engineering
+
+- 新增纯逻辑契约 `FolderDropPolicy` + 3 条单测：单测 **89/89** 通过（原 86 + 3）。
+- Release 构建 `-warnaserror` 零警告；`langtest` 7/7、`v260` 24/24、`v300` 23/23（含新增 F6 需真人跑）。
+
+---
+
 ## v3.0.2 — 社区贡献：整理模式多选与拖拽体验修复（2026-12-11）
 
 > 本版合并社区贡献者 **@lino6688** 的 PR#1（`fix/merge-folder-in-wiggle`，7 个 commit），把整理模式的四项交互改进带进 v3.0.1 主线。贡献者的 commit 与署名完整保留在历史里。

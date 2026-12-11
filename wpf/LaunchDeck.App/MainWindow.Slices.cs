@@ -189,6 +189,9 @@ public partial class MainWindow
             // 新装进槽的页没有抖动变换（旧页的还在组里），增量补上
             WiggleSlicesIfNeeded();
         }
+        // v3.0.4（规则 R8）：兜底重放拖拽隐藏状态 —— 覆盖"已在册但被 Collapsed→Visible
+        // 重新亮出"的分支（那条分支不走 ResetTileVisualsIn），以及三槽复用后的所有可见图块。
+        ApplyDragHiddenVisual();
     }
 
     /// <summary>按当前偏移摆放三槽。纯合成层（只改 TranslateTransform.X），不触发布局</summary>
@@ -615,8 +618,32 @@ public partial class MainWindow
             LogLaunch($"[fliptest] F5 槽位：当前页在册={cur is not null} X={curX:F2} 在册槽 {loaded}/3"
                 + $" → {(ok5 ? "PASS" : "FAIL")}");
 
+            // F6（v3.0.3 / V2-3）：拖拽翻页中松手的命中跟随。恢复 animate:true 后，
+            // 命中坐标必须取实时页变换（GridOriginInPageHost 走 TranslatePoint），不能像旧版
+            // Snap 那样把变换钉死 —— 否则"看着在 A 格、落到 B 格"。这里在动画推进途中两次取样，
+            // 验证页级 origin 随 _pageOffset 单调滑移、且落位后回到居中，证明命中源是实时的。
+            GoToPage(0, animate: false);
+            await Task.Delay(80);
+            var originStart = GridOriginInPageHost().X;
+            GoToPage(1, animate: true);
+            await Task.Delay(90);
+            var off30 = _pageOffset;
+            var origin30 = GridOriginInPageHost().X;
+            await Task.Delay(90);
+            var off60 = _pageOffset;
+            var origin60 = GridOriginInPageHost().X;
+            await Task.Delay(500);
+            var originEnd = GridOriginInPageHost().X;
+            var ok6 = off30 > 0.02 && off60 > off30
+                      && origin30 > origin60 + 1 && origin60 > originEnd + 0.5
+                      && Math.Abs(originEnd - originStart) < 0.6;
+            LogLaunch($"[fliptest] F6 拖拽翻页命中跟随：offset {off30:F2}→{off60:F2}，"
+                + $"origin {originStart:F1}→{origin30:F1}→{origin60:F1}→{originEnd:F1}"
+                + $" → {(ok6 ? "PASS" : "FAIL")}");
+
             LogLaunch($"[fliptest] 完成：F1={(ok1 ? "PASS" : "FAIL")} F2={(ok2 ? "PASS" : "FAIL")}"
-                + $" F3={(ok3 ? "PASS" : "FAIL")} F4={(ok4 ? "PASS" : "FAIL")} F5={(ok5 ? "PASS" : "FAIL")}");
+                + $" F3={(ok3 ? "PASS" : "FAIL")} F4={(ok4 ? "PASS" : "FAIL")} F5={(ok5 ? "PASS" : "FAIL")}"
+                + $" F6={(ok6 ? "PASS" : "FAIL")}");
 
             // 恢复原始格位（不写盘：_slots 是内存视图，RefreshAfterStructureChange 会重算页数）
             _slots = new List<AppEntry>(savedSlots);

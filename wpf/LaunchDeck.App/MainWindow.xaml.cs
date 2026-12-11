@@ -134,12 +134,16 @@ public partial class MainWindow : Window
     private bool _flickGesture;     // 当前手势段是否为快速甩动（甩动不参与 coast 接力）
     private double _wheelAccum;     // 当前手势累计滑动量
     private bool _gestureFired;     // 当前手势是否已翻过一页
-    private const double EdgeFlipZonePx = 48; // 拖拽贴近屏幕左右边缘的翻页感应区
-    /// <summary>v2.0 T3：边缘停留多久才翻页（快速掠过不误翻）</summary>
+    // v3.0.4（规则 R13）：感应区 48→64 DIP，给蓄力光带留出可见距离；dwell 保持 340ms。
+    private const double EdgeFlipZonePx = 64; // 拖拽贴近屏幕左右边缘的翻页感应区（R13 可调）
+    /// <summary>v2.0 T3：边缘停留多久才翻页（快速掠过不误翻）；R13 可调，建议 320~340。</summary>
     private const int EdgeDwellMs = 340;
-    private DateTime _edgeDwellFrom = DateTime.MinValue;
-    private bool _edgeInside;        // 当前是否在边缘区内（用于判定"刚进入"）
-    private bool _edgeArmed = true;  // 这次停留只翻一页，离开边缘后重新武装
+    /// <summary>v3.0.4（R12）：连续翻页冷却，防止一停就连翻过头。</summary>
+    private const int EdgeFlipCooldownMs = 150;
+    // v3.0.4（R11/R12）：计时状态机（纯逻辑、幂等）—— 心跳与 MouseMove 双驱动共用同一份状态。
+    private readonly EdgeFlipState _edgeFlip = new(EdgeDwellMs, EdgeFlipCooldownMs);
+    private bool _edgeInside;        // 镜像状态机的"在区内"，供自检/日志读取
+    private bool _edgeArmed = true;  // v3.0.4：改为"本帧是否可翻"的镜像（连续翻页下翻后仍为 true，仅离开才 false）
     private bool _dragPageChanged;  // 本次拖拽期间发生过边缘翻页
     private string StatusTail = Loc.T("Main.Status.Scanning");
 
@@ -149,6 +153,9 @@ public partial class MainWindow : Window
     // 整理模式多选（Ctrl+单击）；拖起已选中项且数量>1 时整组移动
     private readonly HashSet<AppEntry> _selected = new();
     private List<AppEntry>? _dragSelection; // 本次拖拽要一起移动的条目（含主拖项），null/单 = 单拖
+    // v3.0.4（规则 R8/R9）：拖拽期间应在网格中隐藏的条目 —— 可重放状态，翻页/结构重建后必须重新施加。
+    // 不用一次性 Opacity=0，因为翻页三槽复用会重建图块把 Opacity 刷回 1，出现"两个图标"。
+    private readonly DragHiddenState _dragHidden = new();
     private bool _pressToggleSelect;        // 本次按下是 Ctrl 切换选中，不进入拖拽
     private bool _multiSelectHintShown;
 
@@ -1837,6 +1844,44 @@ public partial class MainWindow : Window
         return null;
     }
 
+    /// <summary>
+    /// v3.0.4（规则 R8）：把 DragHiddenState 中登记的隐藏状态重新施加到三槽里所有已物化的图块。
+    /// 翻页三槽复用 / RefreshAfterStructureChange / 抖动重播都会重建图块并把 Opacity 刷回 1，
+    /// 所以每次重建后都要调用。遍历全部三槽（不只是 ActivePage）—— 被拖条目可能落在预热/相邻槽。
+    /// </summary>
+    private void ApplyDragHiddenVisual()
+    {
+        if (_dragHidden.Count == 0) return;
+        foreach (var page in _slices)
+        {
+            foreach (var (slot, tile) in PageTiles(page).ToList())
+            {
+                var e = slot.Current;
+                if (e is null || !_dragHidden.TryGetOpacity(e, out var op)) continue;
+                // 先摘掉 Opacity 动画（入场淡入 HoldEnd 会盖回赋值），与 BeginItemDrag 同源。
+                tile.BeginAnimation(OpacityProperty, null);
+                tile.Opacity = op;
+            }
+        }
+    }
+
+    /// <summary>v3.0.4：松手/取消收尾，把 DragHiddenState 里所有条目在网格中的图块恢复不透明并清空状态。</summary>
+    private void RestoreDragHiddenVisual()
+    {
+        if (_dragHidden.Count == 0) return;
+        foreach (var page in _slices)
+        {
+            foreach (var (slot, tile) in PageTiles(page).ToList())
+            {
+                var e = slot.Current;
+                if (e is null || !_dragHidden.TryGetOpacity(e, out _)) continue;
+                tile.BeginAnimation(OpacityProperty, null);
+                tile.Opacity = 1;
+            }
+        }
+        _dragHidden.Clear();
+    }
+
     private void Deactivated_AutoHide()
     {
         if (App.NoAutoHide) return;
@@ -2750,6 +2795,9 @@ public partial class MainWindow : Window
             tile.BeginAnimation(OpacityProperty, null);
             tile.Opacity = 1;
         }
+        // v3.0.4（规则 R8）：上面把 Opacity 无条件刷回 1，会"复活"正在拖的源图块。
+        // 重建后立刻重放拖拽隐藏状态，保证任意时刻同一条目只有一个可见实例。
+        ApplyDragHiddenVisual();
     }
 
     private ObservableCollection<TileSlot> ItemsOf(ItemsControl page)
@@ -3570,7 +3618,7 @@ public partial class MainWindow : Window
             // v2.2.2：旧版这里要跟着 hover 放大重算蓄力圈的圆心 —— 圈已删除，充能就是目标自己的缩放，
             // 缩放以图块中心为原点，不需要任何跟随计算。
         }
-        TryEdgeFlip(root); // 跨页整理：拖到屏幕左右边缘触发翻页（文件夹成员也能拖到别页）
+        TryEdgeFlip(root, "mouse"); // 跨页整理：拖到屏幕左右边缘触发翻页（文件夹成员也能拖到别页）
 #if DEBUG
         _dragWorkMsTotal += swWork.Elapsed.TotalMilliseconds;
         _dragWorkCount++;
@@ -3607,7 +3655,7 @@ public partial class MainWindow : Window
         SetChromeVisible(!inside, 140);
     }
 
-    /// <summary>拖拽跨页：鼠标贴近屏幕左右边缘时翻到相邻页（进入边缘翻一次，离开边缘后才重新武装）</summary>
+    /// <summary>拖拽跨页：鼠标贴近屏幕左右边缘时翻到相邻页（v3.0.4：心跳自驱 + 连续翻页）</summary>
 #if DEBUG
     private DateTime _edgeLogAt = DateTime.MinValue;
 #endif
@@ -3615,11 +3663,12 @@ public partial class MainWindow : Window
     /// <summary>
     /// 拖拽跨页：鼠标贴到屏幕左右边缘并**停留** ≥EdgeDwellMs 才翻页（v2.0 T3）。
     ///
-    /// 旧行为是"一进边缘立刻翻"，代价是斜着拖去角落时经常误翻 —— 用户并不想换页，
-    /// 只是想把图标拖到屏幕边上。改成停留触发后，快速掠过不会翻，想翻也只要按住 0.34 秒。
-    /// 停留期间边缘有一条竖光带做蓄力反馈（越接近触发越亮越长），避免"拖到边上没反应"的困惑。
+    /// v3.0.4（规则 R11/R12）：计时交给 <see cref="EdgeFlipState"/> 状态机 —— 由 40ms 心跳推进，
+    /// 鼠标停在边缘不动也会到点自动翻；每次翻页后重新蓄力，持续停着会连续翻页（有冷却兜底）。
+    /// 心跳与 MouseMove 双驱动共用同一状态机，靠"只在刚进入时设起点"保证幂等。
+    /// 停留期间边缘有一条竖光带做蓄力反馈，进度严格 = dwell/EdgeDwellMs（光带满格与翻页同帧）。
     /// </summary>
-    private void TryEdgeFlip(System.Windows.Point rootPos)
+    private void TryEdgeFlip(System.Windows.Point rootPos, string source = "mouse")
     {
         if (_pageCount <= 1) return;
         var w = Root.ActualWidth;
@@ -3627,51 +3676,56 @@ public partial class MainWindow : Window
 
         var atLeft = rootPos.X < EdgeFlipZonePx;
         var atRight = rootPos.X > w - EdgeFlipZonePx;
-        if (!atLeft && !atRight)
+        var result = _edgeFlip.Sample(DateTime.UtcNow, atLeft, atRight, _animating);
+        _edgeInside = result.Direction != 0;
+        // R12：连续翻页不再"翻后锁死"；镜像字段保持 true（可翻），只在离开区时置 false。
+        _edgeArmed = result.Direction != 0;
+
+        if (result.Direction == 0)
         {
-            _edgeInside = false;
-            _edgeArmed = true;              // 离开边缘 → 重新武装
             SetEdgeHint(0, 0);
             return;
         }
 
-        var now = DateTime.UtcNow;
-        if (!_edgeInside)
-        {
-            _edgeInside = true;
-            _edgeDwellFrom = now;
-        }
-        var dwell = (now - _edgeDwellFrom).TotalMilliseconds;
-        var dir = atLeft ? -1 : 1;
-        SetEdgeHint(dir, Math.Clamp(dwell / EdgeDwellMs, 0, 1));
+        // 光带进度严格取 dwell/EdgeDwellMs；心跳每帧刷新，到点那帧 progress=0（翻页归零重新蓄力）
+        SetEdgeHint(result.Direction, result.Progress);
+        if (!result.ShouldFlip) return;
+        if (_animating) return;             // 防御性：动画期间不翻（状态机已暂停计时）
 
-        if (dwell < EdgeDwellMs) return;
-        if (!_edgeArmed) return;            // 这次停留已经翻过一页，等离开
-        if (_animating) return;             // 等翻页落位再来（下次 MouseMove 会重进）
-
-        var target = atLeft ? _currentPage - 1 : _currentPage + 1;
+        var target = result.Direction < 0 ? _currentPage - 1 : _currentPage + 1;
         if (target < 0) return;
         if (target >= _pageCount)
         {
             // BUG-074：最后一页继续往右拖 → 直接新建一页（补一整页空位），翻过去后
             // 图标可放到新页任意格位；松手没放上去由 TrimTrailingEmptyPages 收掉空页
             if (!CreateDragPage()) return;
-            _edgeArmed = false;
             _dragPageChanged = true;
             ClearHoverVisual();
             SetEdgeHint(0, 0);
-            // 拖拽中翻页用瞬间落位：动画中页变换未归零会导致槽位命中偏格
-            GoToPage(target, animate: false);
-            SnapPageOffsetForHitTest();
+            LogEdgeFlip("新建页", source);
+            GoToPage(target, animate: true);
             return;
         }
-        _edgeArmed = false;
         _dragPageChanged = true;
         ClearHoverVisual();
         SetEdgeHint(0, 0);
-        LogLaunch($"[拖拽] 边缘停留 {dwell:F0}ms → 第 {target + 1}/{_pageCount} 页");
-        GoToPage(target, animate: false);
-        SnapPageOffsetForHitTest();
+        LogEdgeFlip($"第 {target + 1}/{_pageCount} 页", source);
+        // v3.0.3（R3）：恢复整页滑动；命中靠实时 _pageOffset，无需瞬切兜底
+        GoToPage(target, animate: true);
+    }
+
+    /// <summary>v3.0.4（方案 §4.5 step 8）：边缘翻页日志补 dwell 与触发源（mouse/heartbeat）。</summary>
+    private void LogEdgeFlip(string where, string source)
+    {
+#if DEBUG
+        // 心跳每 40ms 调一次，翻页日志按源节流：mouse 每次都记，heartbeat 每秒最多一条
+        if (source == "heartbeat")
+        {
+            if ((DateTime.UtcNow - _edgeLogAt).TotalMilliseconds < 1000) return;
+            _edgeLogAt = DateTime.UtcNow;
+        }
+#endif
+        LogLaunch($"[拖拽] 边缘翻页({source}) → {where}，dwell={EdgeDwellMs}ms，冷却={EdgeFlipCooldownMs}ms");
     }
 
     /// <summary>边缘蓄力光带：dir<0 左、>0 右、0 隐藏；progress 0~1 驱动亮度与长度</summary>
@@ -3845,11 +3899,15 @@ public partial class MainWindow : Window
         if (_dragFromFolder)
             ShowToast(Loc.T("Main.Toast.DragOutHint"), 1800);
         _dragPageChanged = false;
+        _edgeFlip.Reset();              // v3.0.4：每次拖拽从零开始蓄力
+        _edgeInside = false;
         _edgeArmed = true;
         _hoverTile = null;
         _hoverSlotIndex = -1;
         _hoverZone = DropZone.Center;
         _dragWorkQueued = false;
+        // v3.0.4（R11）：心跳在第一次 MouseMove 之前就会跑，先同步拖起位置，避免用陈旧坐标误判边缘。
+        _pendingRootPt = startPos;
         _autoOpenFolder = null;
         _memberDropIndex = -1;
         _pulseTimer?.Stop();
@@ -3876,26 +3934,20 @@ public partial class MainWindow : Window
         {
             // 整理模式下图块挂着抖动旋转变换，别清掉（清了会突然停摆，且在无变化的落点上不会自动恢复）
             if (!_wiggleMode) ResetTileVisual(_pressTile);
-            // BUG-076：原位置不留影子 —— 其他图标让位挪过来时会和影子叠在一起。
-            // BUG-083：必须先摘掉 Opacity 上的动画！文件夹展开时成员入场用 BeginAnimation 做了
-            // 淡入，FillBehavior 默认 HoldEnd，动画一直压着这个属性；直接赋 0 会被动画盖回 1，
-            // 表现就是"文件夹里拖成员，原位置图标还亮着"（网格里的图块走 ResetTileVisualsIn
-            // 清过动画，所以只有文件夹内会出现）。
+            // BUG-083：先摘掉 Opacity 上的动画！文件夹展开时成员入场用 BeginAnimation 做了
+            // 淡入，FillBehavior 默认 HoldEnd，动画一直压着这个属性；直接赋 0 会被动画盖回 1。
+            // 直接赋值覆盖"文件夹成员图块"（在 FolderMembers 里，不在网格槽，重放遍历不到）；
+            // 网格图块则由下面的 DragHiddenState 负责重建后重放。
             _pressTile.BeginAnimation(OpacityProperty, null);
             _pressTile.Opacity = 0;
         }
-        // 多选：其余选中项原位半透明，提示会被一起带走
-        if (_dragSelection is { Count: > 1 } group && _pressEntry is { } primary)
-        {
-            foreach (var e in group)
-            {
-                if (ReferenceEquals(e, primary)) continue;
-                var t = GetTileFor(e);
-                if (t is null) continue;
-                t.BeginAnimation(OpacityProperty, null);
-                t.Opacity = 0.28;
-            }
-        }
+        // v3.0.4（规则 R8/R9）：把"原位隐藏"登记为可重放状态，而不是一次性赋值。
+        // 旧做法只有上面的 _pressTile.Opacity=0：翻页重建图块时 ResetTileVisualsIn 把 Opacity
+        // 无条件刷回 1，源图块"复活"，与 DragLayer 幽灵并存成两个图标。
+        // 现在同时写入 DragHiddenState，任何重建后都由 ApplyDragHiddenVisual 重新施加。
+        if (_pressEntry is { } primaryEntry)
+            _dragHidden.Begin(primaryEntry, _dragSelection);
+        ApplyDragHiddenVisual();
         if (_pressEntry is { } entry)
         {
             // BUG-084：幽灵复用图块视觉 —— 应用显示原图标，文件夹显示毛玻璃 + 九宫格预览，
@@ -3915,8 +3967,10 @@ public partial class MainWindow : Window
         else
         {
             GhostCountBadge.Visibility = Visibility.Collapsed;
-            StartHoverTick();   // 多选整组拖不做合并驻留心跳
         }
+        // v3.0.4（规则 R11）：心跳无条件启动 —— 多选整组拖也要能贴边翻页（V1-3 跨页往返）。
+        // 心跳内部的"合并驻留补判"已加多选守卫，不会误触发合并预览。
+        StartHoverTick();
         DragLayer.Visibility = Visibility.Visible;
         // V11-02（FR-62/63）：拖拽期幽灵每帧都在平移 —— 挂位图缓存，只光栅化一次
         ApplyDegraded(Ghost);
@@ -4009,18 +4063,11 @@ public partial class MainWindow : Window
         // BUG-085：幽灵以鼠标位置为中心（原来左上角对齐 pos-34，且按 68px 算，
         // 图标尺寸一变就偏；横向那点距离就是 34 和实际半宽之差）
         var half = (IconSize > 0 ? IconSize : 68) / 2;
+        // v3.0.3（规则 R1 跟手优先）：幽灵中心严格等于鼠标热点，任何悬停状态都不改位置/尺寸。
+        // 旧版中心带吸附（GhostPullRatio 0.45→0.25）已移除 —— 用户实测判定"图标飘在旁边、看不出落点"。
+        // 状态反馈只允许作用在目标格（微放大/掀开），不允许动被拖物。多选 ×N 角标逻辑见下。
         var cx = rootPos.X;
         var cy = rootPos.Y;
-        // v2.2.1（规则 5）：中心带 = 合并意图，幽灵往目标图标中心靠 45%，缩到 0.55 后正好
-        // "叠在目标上方偏中"（紧凑叠加）。每帧直接算偏移、不用动画：拖动中网格是冻结的，
-        // 吸附点固定，不会有"追不上"的滞后，也不会在进出中心带时弹一下。
-        // 多选整组拖不做合并吸附。
-        if (_dragSelection is not { Count: > 1 }
-            && _hoverCenterRoot is { } c && _hoverTile is not null && _hoverZone == DropZone.Center)
-        {
-            cx += (c.X - cx) * GhostPullRatio;
-            cy += (c.Y - cy) * GhostPullRatio;
-        }
         GhostMove.X = cx - half;
         GhostMove.Y = cy - half;
         if (GhostCountBadge.Visibility == Visibility.Visible)
@@ -4059,28 +4106,22 @@ public partial class MainWindow : Window
         // v2.2.2：充能（目标慢放大）在松手时已由 ClearHoverVisual / 落库重建接管，
         // 这里只把残留指针清掉，避免下次拖拽误判"还在那一格充能"。
         _chargeTile = null;
-        // 拖拽结束：边缘蓄力光带必须熄灭，否则会留在屏幕上
+        // 拖拽结束：边缘蓄力光带必须熄灭，状态机清零
+        _edgeFlip.Reset();
         _edgeInside = false;
         _edgeArmed = true;
         SetEdgeHint(0, 0);
         EndAnimDegraded(Ghost); // V11-02：拖拽结束摘掉位图缓存（NFR-12 静止期不常驻）
         if (tile is not null)
         {
-            // 与 BeginItemDrag 对称：动画可能还压着 Opacity（文件夹成员淡入），先摘掉再还原
+            // 与 BeginItemDrag 对称：动画可能还压着 Opacity（文件夹成员淡入），先摘掉再还原。
+            // 文件夹成员图块在 FolderMembers 里，不在网格槽，RestoreDragHiddenVisual 遍历不到。
             tile.BeginAnimation(OpacityProperty, null);
             tile.Opacity = 1;
         }
-        // 多选其余项透明度在落库重建前先复位（重建也会刷新，这里防 AbortDrag 残留）
-        if (_dragSelection is { Count: > 1 } group)
-        {
-            foreach (var e in group)
-            {
-                var t = GetTileFor(e);
-                if (t is null) continue;
-                t.BeginAnimation(OpacityProperty, null);
-                t.Opacity = 1;
-            }
-        }
+        // v3.0.4（规则 R8）：解除网格中所有被登记条目的隐藏（含重建后的新图块实例），并清空状态。
+        // 替代旧版"只按 _pressTile + 多选组当场可见实例还原"，避免 AbortDrag / 翻页后残留隐藏图块。
+        RestoreDragHiddenVisual();
     }
 
     /// <summary>FR-21：拖拽悬停命中检测（捕获状态下路由事件不可用，走手动 HitTest）</summary>
@@ -4179,6 +4220,27 @@ public partial class MainWindow : Window
                 origin.Y + (idx / _cols) * CellH);
         }
         return tile.TranslatePoint(new System.Windows.Point(0, 0), PageHost);
+    }
+
+    /// <summary>
+    /// v3.0.3（规则 R6）：落点是否落在文件夹**图块本体外接框外扩 ≤12px** 内。
+    /// 图块本体 = 格中心 ± IconSize/2（与 TileRoot 里的 folderbox 一致）；用数据格位算中心
+    /// （不吃让位/缩放 RenderTransform），页级位移由 GridOriginInPageHost 实时计入。
+    /// 这是 R5 路径③"指针直接命中文件夹图块本体/外扩带"与旧"整格兜底"的分界。
+    /// </summary>
+    private bool IsDropOnFolderTileBounds(System.Windows.Point ptPageHost, AppEntry folder)
+    {
+        var pageSize = Math.Max(1, _cols * _rows);
+        var abs = _slots.IndexOf(folder);
+        if (abs < 0 || _cols <= 0 || _rows <= 0 || abs / pageSize != _currentPage) return false;
+        var idx = abs - _currentPage * pageSize;
+        var origin = GridOriginInPageHost();
+        var cx = origin.X + (idx % _cols) * CellW + CellW / 2.0;
+        var cy = origin.Y + (idx / _cols) * CellH + CellH / 2.0;
+        var half = (IconSize > 0 ? IconSize : 68) / 2.0;
+        var expand = LaunchDeck.Services.FolderDropPolicy.EffectiveExpandPx(Math.Min(CellW, CellH));
+        return LaunchDeck.Services.FolderDropPolicy.IsInTileBand(
+            ptPageHost.X, ptPageHost.Y, cx - half, cy - half, half * 2, half * 2, expand);
     }
 
     private DropZone ZoneOf(FrameworkElement tile, System.Windows.Point ptPageHost)
@@ -4489,6 +4551,14 @@ public partial class MainWindow : Window
         {
             if (!_dragging) { t.Stop(); _hoverTickTimer = null; return; }
 
+            // ⓪ v3.0.4（规则 R11）：边缘翻页计时自驱 —— 用最后已知指针位置推进 dwell，
+            // 鼠标停在边缘不动（没有 MouseMove）时也能到点自动翻页。心跳与 MouseMove
+            // 共用 EdgeFlipState 状态机，幂等，不会重复重置起点。
+            TryEdgeFlip(_pendingRootPt, "heartbeat");
+
+            // ①候选转正 / ②驻留补判只服务"合并文件夹预览"：多选整组拖不合并，跳过以免误触发。
+            if (_dragSelection is { Count: > 1 }) return;
+
             // ① 候选转正
             if (_hoverCandidateSlot >= 0
                 && (DateTime.UtcNow - _hoverCandidateFrom).TotalMilliseconds >= CellEnterHysteresisMs)
@@ -4535,23 +4605,20 @@ public partial class MainWindow : Window
     private const double MergeLockToleranceRatio = 0.5;
 
     /// <summary>
-    /// v2.2.1（方案 v1.1 / 规则 5）：悬停在目标格**中心带**（= 合并意图）时，幽灵缩到 0.55 并降透明到 0.85，
-    /// 同时向目标图标中心靠 45%（<see cref="GhostPullRatio"/>）—— 就是 mac 那种"两个小图标紧凑叠加在
-    /// 同一个槽位里"，两枚都看得清；旧版 0.9 基本还是把目标盖住了（V6 验收要求"同时可见"）。
-    /// 侧带（= 插到旁边）保持 1.0 跟手：那会儿目标不是落点，缩小反而像"图标丢了"。
+    /// v3.0.3（规则 R1/R2 跟手优先 + 所见即所得）：幽灵尺寸**恒定 1.0**，任何悬停/锁定状态都不缩放，
+    /// 只靠透明度区分状态（中心带 0.85 / 锁定 0 淡出）。旧版 0.55 把幽灵缩到半尺寸、被用户实测否定。
     /// </summary>
-    private const double GhostMergeScale = 0.55;
+    private const double GhostMergeScale = 1.0;
     private const double GhostMergeOpacity = 0.85;
 
-    /// <summary>幽灵向目标图标中心靠拢的比例（0 = 完全跟手，1 = 吸附到图标中心）</summary>
-    // v2.9.2：0.45→0.25 —— 拉太狠时幽灵叠在目标上、指针却还在左邻格，用户以为"对准了"其实没命中
-    private const double GhostPullRatio = 0.25;
+    /// <summary>幽灵向目标图标中心靠拢的比例。v3.0.3 起恒为 0 = 完全跟手，保留常量仅供追溯。</summary>
+    private const double GhostPullRatio = 0.0;
 
     /// <summary>
-    /// v2.2.1（规则 7）：锁定后被拖图标"缩进那个格子"—— 缩到 0.14 并淡到 0，
-    /// 读起来就是缩进了刚变出来的文件夹里（再叠一个 0.55 的幽灵，就成了三枚图标打架）。
+    /// v3.0.3（规则 R1）：锁定态幽灵保持原尺寸，仅靠 opacity→0 淡出（120ms），严禁"缩小吸入"演出。
+    /// 旧版 0.14 会把幽灵缩到几乎消失，用户无法判断拖的是谁。
     /// </summary>
-    private const double GhostLockedScale = 0.14;
+    private const double GhostLockedScale = 1.0;
 
     /// <summary>合并锁定后的抖动容忍半径：半格（格宽/格高取小者的一半）</summary>
     private double MergeLockTolerancePx()
@@ -4821,36 +4888,31 @@ public partial class MainWindow : Window
     }
 
     /// <summary>
-    /// v2.2.0（方案 v1.0 / 规则 5）：幽灵的"遮挡度"统一在这里算 —— 悬停在某个目标上时要让人
-    /// **同时看见两枚图标**（目标不被整个盖住），锁定合并时再缩一档并收起。
-    /// 用缩放/透明度（RenderTransform + Opacity）实现，不触发任何重排。
+    /// v3.0.3（规则 R1/R2）：幽灵尺寸恒定 1.0、中心恒跟手，状态只用透明度表达 ——
+    /// 中心带 0.85（两态可区分）、锁定 0（120ms 淡出交给文件夹 tile 承接）、其余 0.95。
+    /// 旧版在这里按状态算 scale（0.55/0.14）被用户实测否定，已移除；不再触发任何缩放动画。
     /// </summary>
     private void RefreshGhostLook()
     {
         if (!_dragging || Ghost is null) return;
         var locked = _mergePreviewTarget is not null;
-        // v2.2.1（规则 5）：只有中心带（合并意图）才缩；侧带是"插到旁边"，缩了会像图标变小丢了
         var mergeIntent = !locked && _hoverTile is not null && _hoverZone == DropZone.Center;
-        var scale = locked ? GhostLockedScale : (mergeIntent ? GhostMergeScale : 1.0);
         var opacity = locked ? 0.0 : (mergeIntent ? GhostMergeOpacity : 0.95);
+
+        // 尺寸恒定：任何时刻都把缩放动画摘掉并钉在 1.0（含从旧状态恢复的路径）
+        GhostScale.BeginAnimation(ScaleTransform.ScaleXProperty, null);
+        GhostScale.BeginAnimation(ScaleTransform.ScaleYProperty, null);
+        GhostScale.ScaleX = GhostScale.ScaleY = 1.0;
 
         var ms = _reduceMotion ? 0 : 120;
         Ghost.BeginAnimation(OpacityProperty, null);
         if (ms == 0)
         {
             Ghost.Opacity = opacity;
-            GhostScale.BeginAnimation(ScaleTransform.ScaleXProperty, null);
-            GhostScale.BeginAnimation(ScaleTransform.ScaleYProperty, null);
-            GhostScale.ScaleX = GhostScale.ScaleY = scale;
             return;
         }
         Ghost.BeginAnimation(OpacityProperty,
             new DoubleAnimation(Ghost.Opacity, opacity, TimeSpan.FromMilliseconds(ms)) { EasingFunction = EaseOutQuart() });
-        var ease = EaseOutQuart();
-        GhostScale.BeginAnimation(ScaleTransform.ScaleXProperty,
-            new DoubleAnimation(GhostScale.ScaleX, scale, TimeSpan.FromMilliseconds(ms)) { EasingFunction = ease });
-        GhostScale.BeginAnimation(ScaleTransform.ScaleYProperty,
-            new DoubleAnimation(GhostScale.ScaleY, scale, TimeSpan.FromMilliseconds(ms)) { EasingFunction = ease });
     }
 
     // ---------------- I-3 拖拽实时让位（只动 Transform，不重排数据） ----------------
@@ -5185,10 +5247,11 @@ public partial class MainWindow : Window
             return;
         }
 
-        // I-5 状态机 ①：合并预览已演出 → 松手即建文件夹
+        // I-5 状态机 ①：合并预览已演出 → 松手即建文件夹（v3.0.3 入夹来源=merge-preview）
         if (mergeTarget is not null && !ReferenceEquals(mergeTarget, entry)
             && _slots.IndexOf(mergeTarget) >= 0)
         {
+            LogLaunch($"[拖拽] 入夹 merge-preview → 与 '{mergeTarget.Name}' 建新文件夹");
             MergeIntoNewFolder(entry, mergeTarget);
             return;
         }
@@ -5239,7 +5302,11 @@ public partial class MainWindow : Window
         CommitInsertAtSlot(entry, dropPt, crossedPage);
     }
 
-    /// <summary>松手时解析「要并入的文件夹」：直接命中 / 微开残留 / 当前格 / 左右邻格。</summary>
+    /// <summary>
+    /// 松手时解析「要并入的文件夹」—— v3.0.3（R5/R7）只认四条用户已看见反馈的路径：
+    /// 合并预览（mergeTarget，在调用方处理）/ 已掀开且落点仍在该夹 / 图块本体外扩带直接命中 / 展开卡片。
+    /// P0 修复：删除旧的"左右邻格文件夹无条件收"容错 —— 落点在普通图标格时绝不改成入夹。
+    /// </summary>
     private AppEntry? ResolveFolderDropTarget(
         System.Windows.Point dropPt,
         AppEntry dragged,
@@ -5247,49 +5314,34 @@ public partial class MainWindow : Window
         AppEntry? dropTarget,
         AppEntry? peekTarget)
     {
-        if (dropTarget is { Kind: "folder" } && _slots.IndexOf(dropTarget) >= 0)
+        // 路径③：指针/落点直接命中文件夹图块本体或其外扩带（≤12px）
+        if (dropTarget is { Kind: "folder" } && _slots.IndexOf(dropTarget) >= 0
+            && !ReferenceEquals(dropTarget, dragged)
+            && IsDropOnFolderTileBounds(dropPt, dropTarget))
+        {
+            LogLaunch($"[拖拽] 入夹 tile-hit → '{dropTarget.Name}'");
             return dropTarget;
+        }
+        // 路径②：文件夹已掀开，且落点仍在该文件夹所在格（不再扫邻格）
         if (peekTarget is { Kind: "folder" } && _slots.IndexOf(peekTarget) >= 0
             && IsDropStillOnPeekFolder(dropPt, dragged, excludeTile, peekTarget))
-            return peekTarget;
-
-        var slot = SlotIndexAt(dropPt);
-        if (slot >= 0 && slot < _slots.Count)
         {
-            var at = _slots[slot];
-            if (at.Kind == "folder" && !ReferenceEquals(at, dragged)) return at;
-
-            // 热区仍偏一格时：左右邻格若是文件夹也收
-            foreach (var delta in new[] { -1, 1 })
-            {
-                var n = slot + delta;
-                if (n < 0 || n >= _slots.Count) continue;
-                if (n / Math.Max(1, _cols * _rows) != slot / Math.Max(1, _cols * _rows)) continue;
-                var nb = _slots[n];
-                if (nb.Kind == "folder" && !ReferenceEquals(nb, dragged))
-                {
-                    LogLaunch($"[拖拽] 格位 {slot} 邻格 {n} 是文件夹 '{nb.Name}'（偏格容错）");
-                    return nb;
-                }
-            }
+            LogLaunch($"[拖拽] 入夹 peek → '{peekTarget.Name}'");
+            return peekTarget;
         }
+        // 落点在普通图标格 / 空白处：不因邻格有文件夹而入夹，交回插入顺延/换位语义（R7）
         return null;
     }
 
-    /// <summary>松手时指针是否仍对着已微开的文件夹（任意分区 / 该格间隙均算）。</summary>
+    /// <summary>松手时指针是否仍对着已微开的文件夹图块本体/外扩带或其所在格（v3.0.3：删除 ±1 邻格扫描）。</summary>
     private bool IsDropStillOnPeekFolder(
         System.Windows.Point dropPt, AppEntry dragged, FrameworkElement? excludeTile, AppEntry peekFolder)
     {
         var (dropTarget, _, _) = ResolveDropTargetEx(dropPt, dragged, excludeTile);
         if (ReferenceEquals(dropTarget, peekFolder)) return true;
+        if (IsDropOnFolderTileBounds(dropPt, peekFolder)) return true;
         var slot = SlotIndexAt(dropPt);
         if (slot >= 0 && slot < _slots.Count && ReferenceEquals(_slots[slot], peekFolder)) return true;
-        // 偏一格容错
-        foreach (var delta in new[] { -1, 1 })
-        {
-            var n = slot + delta;
-            if (n >= 0 && n < _slots.Count && ReferenceEquals(_slots[n], peekFolder)) return true;
-        }
         return false;
     }
 
@@ -5457,7 +5509,10 @@ public partial class MainWindow : Window
         if (slotAt < 0 || slotAt >= _slots.Count) return (null, DropZone.Center, null);
         var atSlot = _slots[slotAt];
         if (atSlot.Kind != "folder") return (null, DropZone.Center, null);
-        LogLaunch($"[拖拽] '{dragged.Name}' 落在格位 {slotAt} 的文件夹 '{atSlot.Name}'（图块间隙容错）");
+        // v3.0.3（R6）：BUG-123 的"整格算命中"收窄为"图块外接框外扩 ≤12px 内才算"。
+        // 超出外扩带的格间隙按空白处理（走 CommitInsertAtSlot），不再吞并隔了一格的文件夹。
+        if (!IsDropOnFolderTileBounds(dropPt, atSlot)) return (null, DropZone.Center, null);
+        LogLaunch($"[拖拽] '{dragged.Name}' 落在格位 {slotAt} 文件夹 '{atSlot.Name}' 图块外扩带（tile-band）");
         return (atSlot, DropZone.Center, null);
     }
 
@@ -5661,6 +5716,7 @@ public partial class MainWindow : Window
     /// <summary>文件夹成员松手：卡片内拖到另一成员上 = 文件夹内排序；卡片外 = 移出到落点格位</summary>
     private void HandleFolderMemberDrop(System.Windows.Input.MouseButtonEventArgs e, AppEntry entry)
     {
+        _dropLandFrom = null; // 先清残留：卡片内重排路径不设快落起点，不能带着上一次的值返回
         // v2.9.2：若展开态在拖拽途中被关掉，仍按"含该成员的文件夹"落库，避免静默 return 把拖出吞掉
         var folder = _openFolder;
         if (folder?.Members is null || !folder.Members.Contains(entry))
@@ -5690,6 +5746,12 @@ public partial class MainWindow : Window
         }
 
         var dest = SlotIndexAt(e.GetPosition(PageHost));
+        // v3.0.4（规则 R10 / V2-3）：与一层网格落库对称，记下松手瞬间幽灵左上角，
+        // 落库后给被拖成员一段 130ms 快落（其余成员由 AnimateReflowFrom 补位，两者不打架）。
+        // 旧版 wasFromFolder 分支在 HandleDrop 里提前 return，没走这段，拖出的成员是瞬移出现的。
+        var dropRoot = e.GetPosition(Root);
+        var halfIcon = (IconSize > 0 ? IconSize : 68) / 2;
+        _dropLandFrom = new System.Windows.Point(dropRoot.X - halfIcon, dropRoot.Y - halfIcon);
         DropMemberOutOfFolder(folder, entry, dest);
     }
 
@@ -5701,6 +5763,9 @@ public partial class MainWindow : Window
     {
         if (folder.Members is null) return;
         if (!folder.Members.Remove(entry)) return;
+        // v3.0.4（规则 R10）：与 AddToFolder / DropIntoGrid 对称 —— 结构变化前拍快照，
+        // 落库重建后让其余图标弹簧滑入补位。旧版这里漏了，从文件夹拖出时其他图标瞬移。
+        var reflowFrom = SnapshotPageOrder();
         folder.RefreshFolderVisual();
         SearchIndex.Invalidate(folder);
         FolderMembers.Items.Refresh();
@@ -5725,6 +5790,21 @@ public partial class MainWindow : Window
             + $"（顶层 {KeyOf(entry)}，解散={folder.Members.Count <= 1}，落点 {dest}，本页已压紧）");
         RefreshAfterStructureChange();
         CloseFolder();
+        // v3.0.4（规则 R10）：CloseFolder 已启动卡片淡出（遮罩是 Transparent，不挡网格），
+        // 此刻补位动效与卡片收起并行播，观感与"拖进文件夹"对称。
+        // 被拖成员用 _skipReflowEntry 排除：它只走下面 AnimateDropLand 那一段快落，避免两段打架。
+        // 解散分支（成员归还网格）同样在 reflowFrom 快照里，AnimateReflowFrom 会把它们一起滑入。
+        _skipReflowEntry = entry;
+        try
+        {
+            AnimateReflowFrom(reflowFrom);
+            AnimateDropLand(entry);
+        }
+        finally
+        {
+            _skipReflowEntry = null;
+            _dropLandFrom = null;
+        }
     }
 
     /// <summary>文件夹内成员重排（顺序写入 folders.json，扫描重建后仍保持）。
@@ -8063,43 +8143,63 @@ public partial class MainWindow : Window
                 _pressTile = GetTileFor(app) as FrameworkElement;
                 BeginItemDrag(mid);
 
-                // v2.0 T3：边缘翻页改为"停留 340ms 触发"，所以每个用例都要走"进入 → 等 → 再判定"
+                // v3.0.4（规则 R11/R12）：核心是"停住不动也能翻页 + 连续翻页"。
+                // 这里只手动把指针放到边缘建立"进入"，之后不再发送 MouseMove，纯靠 40ms 心跳推进。
                 var page0 = _currentPage;
-                TryEdgeFlip(edgeR);
-                var noFlipOnEnter = _currentPage == page0 && _edgeArmed;
-                LogLaunch($"[edgetest] ①刚进右边缘（0ms）：page={_currentPage + 1}（应不变）armed={_edgeArmed}"
+                _pendingRootPt = edgeR;
+                TryEdgeFlip(edgeR, "mouse"); // 刚进区：只启动计时，不翻
+                var noFlipOnEnter = _currentPage == page0;
+                LogLaunch($"[edgetest] ①刚进右边缘（0ms）：page={_currentPage + 1}（应不变）"
                     + $" → {(noFlipOnEnter ? "PASS" : "FAIL")}");
-                await Task.Delay(400);
-                TryEdgeFlip(edgeR);
-                var flipped1 = _currentPage == Math.Min(page0 + 1, _pageCount - 1) && !_edgeArmed;
-                LogLaunch($"[edgetest] ②停留 400ms → page={_currentPage + 1}（期望 {Math.Min(page0 + 1, _pageCount - 1) + 1}）"
-                    + $" armed={_edgeArmed}（期望 False）→ {(flipped1 ? "PASS" : "FAIL")}");
-                await Task.Delay(420);
-                var page1 = _currentPage;
 
-                TryEdgeFlip(edgeR);
-                var stillOne = _currentPage == page1;
-                LogLaunch($"[edgetest] ③仍贴边不离开 → page={_currentPage + 1}（应不变）→ {(stillOne ? "PASS" : "FAIL")}");
-
-                TryEdgeFlip(mid);
-                var rearmed = _edgeArmed && !_edgeInside;
-                LogLaunch($"[edgetest] ④离开边缘 armed={_edgeArmed}（期望 True）→ {(rearmed ? "PASS" : "FAIL")}");
-                await Task.Delay(200);
-                TryEdgeFlip(edgeR);
+                // ② 停住 400ms 不再发 MouseMove —— 心跳自驱应在 ~340ms 翻一页（R11）
                 await Task.Delay(400);
-                TryEdgeFlip(edgeR);
-                LogLaunch($"[edgetest] ⑤再进入并停留 → page={_currentPage + 1}（期望再进一页或到末页）armed={_edgeArmed}");
-                await Task.Delay(420);
+                var afterHold = _currentPage;
+                var heartbeatFlipped = afterHold > page0;
+                LogLaunch($"[edgetest] ②停住 400ms（无 MouseMove，靠心跳）：page={afterHold + 1}（期望 >{page0 + 1}）"
+                    + $" → {(heartbeatFlipped ? "PASS" : "FAIL")}");
 
-                TryEdgeFlip(mid);
-                await Task.Delay(200);
-                TryEdgeFlip(edgeL);
+                // ③ 继续停住 1.2s —— 连续翻页 2~3 页（R12），超过 3 页视为翻过头
+                var beforeHold = _currentPage;
+                await Task.Delay(1200);
+                var flippedCount = _currentPage - beforeHold;
+                var continuousOk = flippedCount >= 1 && flippedCount <= 3;
+                LogLaunch($"[edgetest] ③持续停右边缘 1.2s：翻 {flippedCount} 页（期望 1~3，冷却 {EdgeFlipCooldownMs}ms）"
+                    + $" → {(continuousOk ? "PASS" : "FAIL")}");
+
+                // ④ 离开边缘：心跳推进清零（_pendingRootPt 移回中间，不再手动调）
+                _pendingRootPt = mid;
+                await Task.Delay(80);
+                var rearmed = !_edgeInside && EdgeHintRight.Opacity <= 0.001;
+                LogLaunch($"[edgetest] ④离开边缘 inside={_edgeInside} 光带灭={EdgeHintRight.Opacity <= 0.001}"
+                    + $" → {(rearmed ? "PASS" : "FAIL")}");
+
+                // ⑤ 再进入并停住 400ms —— 重新蓄力后再翻一页
+                var pageBefore5 = _currentPage;
+                _pendingRootPt = edgeR;
+                TryEdgeFlip(edgeR, "mouse");
                 await Task.Delay(400);
-                TryEdgeFlip(edgeL);
-                LogLaunch($"[edgetest] ⑥左边缘停留 → page={_currentPage + 1}（期望回退一页）");
-                await Task.Delay(420);
+                var reenterFlipped = _currentPage > pageBefore5;
+                LogLaunch($"[edgetest] ⑤再进入停住 400ms：page={_currentPage + 1}（期望 >{pageBefore5 + 1}）"
+                    + $" → {(reenterFlipped ? "PASS" : "FAIL")}");
+
+                // ⑥ 左边缘停住 400ms —— 回退一页
+                _pendingRootPt = mid;
+                await Task.Delay(80);
+                var pageBefore6 = _currentPage;
+                _pendingRootPt = edgeL;
+                TryEdgeFlip(edgeL, "mouse");
+                await Task.Delay(400);
+                var leftFlipped = _currentPage < pageBefore6;
+                LogLaunch($"[edgetest] ⑥左边缘停住 400ms：page={_currentPage + 1}（期望 <{pageBefore6 + 1}）"
+                    + $" → {(leftFlipped ? "PASS" : "FAIL")}");
+                await Task.Delay(120);
+
+                // ⑦ 离开后光带收起
+                _pendingRootPt = mid;
+                await Task.Delay(80);
                 var hintOff = EdgeHintLeft.Opacity <= 0.001 && EdgeHintRight.Opacity <= 0.001;
-                LogLaunch($"[edgetest] ⑦蓄力光带收起={hintOff}（松手后应熄灭）");
+                LogLaunch($"[edgetest] ⑦蓄力光带收起={hintOff}（离开后应熄灭）→ {(hintOff ? "PASS" : "FAIL")}");
 
                 LogLaunch($"[edgetest] 收尾 _dragging={_dragging} page={_currentPage + 1}");
                 _dragging = false;
