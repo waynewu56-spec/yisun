@@ -69,7 +69,7 @@
 ### 升级说明 / Upgrading
 
 - 从 v3.0.1 直接升级，布局、文件夹、隐藏清单、自定义图标与配置全部保留。
-- 下载见 [Releases](https://github.com/waynewu56-spec/yisun/releases/latest)：`Yisun-Setup-v3.0.2.exe` / `Yisun-Portable-v3.0.2.zip`。
+- 本版为社区贡献合入的历史版本，其改进已包含在更新版本中；如需最新版请到 [Releases 首页](https://github.com/waynewu56-spec/yisun/releases/latest)下载。
 
 ---
 

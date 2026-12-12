@@ -198,6 +198,10 @@ No. Legacy (LaunchDeck) data migrates automatically on first launch; layout, fol
 Portable = unzip and run, no registry; installer = autostart and clean uninstall. Both are free forever under the MIT license.
 </details>
 
+## Acknowledgments
+
+Thanks to community contributor [@lino6688](https://github.com/lino6688) for four interaction improvements via PR#1: multi-select group move in arrange mode, long-press to merge folders in arrange mode, dragging members out of a folder, and reliable folder-drop hit-testing (introduced in v3.0.2). These laid the groundwork for the drag-and-drop polish that followed. Thank you!
+
 ## License
 
 [MIT](LICENSE)

@@ -210,6 +210,10 @@ powershell -ExecutionPolicy Bypass -File tools\build-release.ps1
 绿色版解压即用、不写注册表；安装版支持开机自启与干净卸载。两种都免费，MIT 开源协议永久有效。
 </details>
 
+## 致谢 / Acknowledgments
+
+感谢社区贡献者 [@lino6688](https://github.com/lino6688) 通过 PR#1 贡献了四项交互改进：整理模式多选整组移动、整理态长按合并文件夹、从文件夹拖出成员、拖入文件夹命中修复（自 v3.0.2 引入）。这些能力为后续的拖拽体验打磨打下了基础，谢谢！
+
 ## 许可证
 
 [MIT](LICENSE)
